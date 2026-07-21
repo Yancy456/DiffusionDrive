@@ -1,11 +1,11 @@
-"""NAVSIM dataset for camera-conditioned BEV sketch training."""
+"""NAVSIM dataset for front-camera-conditioned BEV sketch training."""
 
 from __future__ import annotations
 
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 import cv2
 import numpy as np
@@ -17,6 +17,7 @@ from nuplan.common.actor_state.state_representation import StateSE2
 from navsim.common.dataclasses import SceneFilter, SensorConfig
 from navsim.common.dataloader import SceneLoader
 
+from xmind.data.fov_mask import build_f0_fov_mask_for_sketch
 from xmind.data.sketch_rasterizer import SketchRasterizer
 
 logger = logging.getLogger(__name__)
@@ -29,9 +30,9 @@ def _ensure_maps_env(nuplan_maps_root: str) -> None:
 
 class NavsimSketchDataset(Dataset):
     """
-    Yields camera stitch + ego status + multi-frame sketch GT.
+    Yields CAM_F0 RGB + FOV-masked multi-frame sketch GT.
 
-    Samples missing current-frame L0/F0/R0 images are filtered out at init.
+    Samples missing current-frame CAM_F0 are filtered out when require_cameras=True.
     """
 
     def __init__(
@@ -51,6 +52,8 @@ class NavsimSketchDataset(Dataset):
         bev_radius: float = 32.0,
         require_cameras: bool = True,
         load_cameras: bool = True,
+        apply_fov_mask: bool = True,
+        fov_scale: float = 1.6,
         log_names: Optional[List[str]] = None,
     ) -> None:
         super().__init__()
@@ -60,7 +63,12 @@ class NavsimSketchDataset(Dataset):
         self.split = split
         self.num_history = num_history_frames
         self.sketch_frames = sketch_frames
+        self.sketch_height = sketch_height
+        self.sketch_width = sketch_width
+        self.pixel_size = pixel_size
         self.load_cameras = load_cameras
+        self.apply_fov_mask = apply_fov_mask and load_cameras
+        self.fov_scale = float(fov_scale)
         self.require_cameras = require_cameras and load_cameras
 
         data_path = self.root / "navsim_logs" / split
@@ -71,10 +79,10 @@ class NavsimSketchDataset(Dataset):
         if load_cameras:
             sensor_config = SensorConfig(
                 cam_f0=[current_idx],
-                cam_l0=[current_idx],
+                cam_l0=False,
                 cam_l1=False,
                 cam_l2=False,
-                cam_r0=[current_idx],
+                cam_r0=False,
                 cam_r1=False,
                 cam_r2=False,
                 cam_b0=False,
@@ -116,7 +124,8 @@ class NavsimSketchDataset(Dataset):
             self.tokens = self.tokens[:max_scenes]
         print(
             f"NavsimSketchDataset split={split} raw={len(self.scene_loader.tokens)} "
-            f"valid={len(self.tokens)} load_cameras={load_cameras}"
+            f"valid={len(self.tokens)} load_cameras={load_cameras} "
+            f"apply_fov_mask={self.apply_fov_mask}"
         )
 
     def _camera_paths_exist(self, token: str) -> bool:
@@ -124,13 +133,10 @@ class NavsimSketchDataset(Dataset):
         current = frames[self.num_history - 1]
         cams = current["cams"]
         cam_map = {k.lower(): v for k, v in cams.items()}
-        for name in ("cam_l0", "cam_f0", "cam_r0"):
-            if name not in cam_map:
-                return False
-            path = self.sensor_path / cam_map[name]["data_path"]
-            if not path.is_file():
-                return False
-        return True
+        if "cam_f0" not in cam_map:
+            return False
+        path = self.sensor_path / cam_map["cam_f0"]["data_path"]
+        return path.is_file()
 
     def _filter_tokens(self) -> List[str]:
         tokens: List[str] = []
@@ -170,26 +176,26 @@ class NavsimSketchDataset(Dataset):
             "sketch": sketch,
         }
 
-        agent_input = scene.get_agent_input()
-        status = agent_input.ego_statuses[-1]
-        sample["status"] = torch.concatenate(
-            [
-                torch.tensor(status.driving_command, dtype=torch.float32),
-                torch.tensor(status.ego_velocity, dtype=torch.float32),
-                torch.tensor(status.ego_acceleration, dtype=torch.float32),
-            ]
-        )
-
         if self.load_cameras:
-            cameras = agent_input.cameras[-1]
-            l0 = cameras.cam_l0.image[28:-28, 416:-416]
-            f0 = cameras.cam_f0.image[28:-28]
-            r0 = cameras.cam_r0.image[28:-28, 416:-416]
-            stitched = np.concatenate([l0, f0, r0], axis=1)
-            resized = cv2.resize(stitched, (1024, 256))
+            cameras = scene.get_agent_input().cameras[-1]
+            cam_f0 = cameras.cam_f0
+            if self.apply_fov_mask:
+                fov = build_f0_fov_mask_for_sketch(
+                    cam_f0,
+                    height=self.sketch_height,
+                    width=self.sketch_width,
+                    pixel_size=self.pixel_size,
+                    fov_scale=self.fov_scale,
+                )
+                sample["sketch"] = sketch * torch.from_numpy(fov.astype(np.float32)).view(
+                    1, 1, self.sketch_height, self.sketch_width
+                )
+
+            f0 = cam_f0.image[28:-28]
+            resized = cv2.resize(f0, (512, 256))
             sample["camera"] = self._to_tensor(resized)
         else:
-            sample["camera"] = torch.zeros(3, 256, 1024, dtype=torch.float32)
+            sample["camera"] = torch.zeros(3, 256, 512, dtype=torch.float32)
 
         return sample
 
@@ -198,6 +204,5 @@ def collate_sketch_batch(batch: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {
         "token": [b["token"] for b in batch],
         "sketch": torch.stack([b["sketch"] for b in batch], dim=0),
-        "status": torch.stack([b["status"] for b in batch], dim=0),
         "camera": torch.stack([b["camera"] for b in batch], dim=0),
     }

@@ -1,4 +1,4 @@
-"""Train RBD + layered DDIM world model for BEV sketch prediction."""
+"""Train front-camera DDIM world model for BEV sketch prediction."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ def load_config(path: str) -> dict:
 
 def build_model(cfg: dict, device: torch.device) -> XMindBEV:
     dcae_cfg = cfg["dcae"]
-    rbd_cfg = cfg["rbd"]
+    ddim_cfg = cfg["ddim"]
     sketch_cfg = cfg["sketch"]
 
     dcae = DCAE(
@@ -40,7 +40,7 @@ def build_model(cfg: dict, device: torch.device) -> XMindBEV:
         latent_w=dcae_cfg["latent_w"],
         base_channels=dcae_cfg["base_channels"],
     )
-    ckpt_path = Path(rbd_cfg["dcae_ckpt"])
+    ckpt_path = Path(ddim_cfg["dcae_ckpt"])
     if ckpt_path.is_file():
         ckpt = torch.load(ckpt_path, map_location="cpu")
         dcae.load_state_dict(ckpt["model"])
@@ -50,18 +50,17 @@ def build_model(cfg: dict, device: torch.device) -> XMindBEV:
 
     model = XMindBEV(
         dcae=dcae,
-        embed_dim=rbd_cfg["embed_dim"],
-        num_heads=rbd_cfg["num_heads"],
-        num_blocks=rbd_cfg["num_blocks"],
-        ffn_dim=rbd_cfg["ffn_dim"],
-        dropout=rbd_cfg["dropout"],
-        num_train_timesteps=rbd_cfg["num_train_timesteps"],
-        timesteps=rbd_cfg["timesteps"],
-        ddim_eta=float(rbd_cfg.get("ddim_eta", 0.0)),
-        image_arch=rbd_cfg["image_arch"],
-        image_pretrained_path=rbd_cfg.get("image_pretrained_path"),
-        status_dim=rbd_cfg["status_dim"],
-        freeze_dcae=rbd_cfg.get("freeze_dcae", True),
+        embed_dim=ddim_cfg["embed_dim"],
+        num_heads=ddim_cfg["num_heads"],
+        num_blocks=ddim_cfg["num_blocks"],
+        ffn_dim=ddim_cfg["ffn_dim"],
+        dropout=ddim_cfg["dropout"],
+        num_train_timesteps=ddim_cfg["num_train_timesteps"],
+        num_inference_steps=ddim_cfg["num_inference_steps"],
+        ddim_eta=float(ddim_cfg.get("ddim_eta", 0.0)),
+        image_arch=ddim_cfg["image_arch"],
+        image_pretrained_path=ddim_cfg.get("image_pretrained_path"),
+        freeze_dcae=ddim_cfg.get("freeze_dcae", True),
         sketch_hw=(sketch_cfg["height"], sketch_cfg["width"]),
     )
     return model.to(device)
@@ -77,7 +76,7 @@ def main() -> None:
     cfg = load_config(args.config)
     data_cfg = cfg["data"]
     sketch_cfg = cfg["sketch"]
-    rbd_cfg = cfg["rbd"]
+    ddim_cfg = cfg["ddim"]
 
     openscene = os.environ.get("OPENSCENE_DATA_ROOT", data_cfg["openscene_data_root"])
     maps_root = os.environ.get("NUPLAN_MAPS_ROOT", data_cfg["nuplan_maps_root"])
@@ -101,12 +100,14 @@ def main() -> None:
         bev_radius=sketch_cfg["bev_radius"],
         require_cameras=data_cfg.get("require_cameras", True),
         load_cameras=True,
+        apply_fov_mask=True,
+        fov_scale=float(data_cfg.get("fov_scale", 1.6)),
     )
     loader = DataLoader(
         dataset,
-        batch_size=rbd_cfg["batch_size"],
+        batch_size=ddim_cfg["batch_size"],
         shuffle=True,
-        num_workers=rbd_cfg["num_workers"],
+        num_workers=ddim_cfg["num_workers"],
         collate_fn=collate_sketch_batch,
         pin_memory=True,
     )
@@ -114,29 +115,28 @@ def main() -> None:
     device = torch.device(args.device)
     model = build_model(cfg, device)
     params = [p for p in model.parameters() if p.requires_grad]
-    opt = torch.optim.AdamW(params, lr=rbd_cfg["lr"])
+    opt = torch.optim.AdamW(params, lr=ddim_cfg["lr"])
 
-    save_dir = Path(rbd_cfg["save_dir"])
+    save_dir = Path(ddim_cfg["save_dir"])
     save_dir.mkdir(parents=True, exist_ok=True)
     best_loss = float("inf")
 
-    for epoch in range(rbd_cfg["max_epochs"]):
+    for epoch in range(ddim_cfg["max_epochs"]):
         model.train()
-        if rbd_cfg.get("freeze_dcae", True):
+        if ddim_cfg.get("freeze_dcae", True):
             model.dcae.eval()
         running = 0.0
         n = 0
-        pbar = tqdm(loader, desc=f"rbd epoch {epoch}")
+        pbar = tqdm(loader, desc=f"ddim epoch {epoch}")
         for batch in pbar:
             camera = batch["camera"].to(device)
-            status = batch["status"].to(device)
             sketch = batch["sketch"].to(device)
-            out = model.forward_train(camera, status, sketch)
+            out = model.forward_train(camera, sketch)
             loss = world_model_loss(
                 out["loss_eps"],
                 out["loss_img"],
-                lambda_eps=rbd_cfg["lambda_eps"],
-                lambda_img=rbd_cfg["lambda_img"],
+                lambda_eps=ddim_cfg["lambda_eps"],
+                lambda_img=ddim_cfg["lambda_img"],
             )
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -147,7 +147,7 @@ def main() -> None:
             pbar.set_postfix(loss=loss.item(), eps=out["loss_eps"].item(), img=out["loss_img"].item())
 
         avg = running / max(n, 1)
-        print(f"[rbd] epoch={epoch} loss={avg:.6f}")
+        print(f"[ddim] epoch={epoch} loss={avg:.6f}")
         ckpt = {
             "epoch": epoch,
             "model": model.state_dict(),
@@ -158,7 +158,7 @@ def main() -> None:
         if avg < best_loss:
             best_loss = avg
             torch.save(ckpt, save_dir / "best.pt")
-            print(f"[rbd] saved best -> {save_dir / 'best.pt'}")
+            print(f"[ddim] saved best -> {save_dir / 'best.pt'}")
 
 
 if __name__ == "__main__":

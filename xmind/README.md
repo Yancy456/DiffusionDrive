@@ -1,8 +1,8 @@
-# X-Mind BEV Sketch + Recurrent Block Diffusion（分层 DDIM）
+# X-Mind BEV Sketch + 标准 DDIM（前视 CAM_F0）
 
-最小复现：条件生成未来 BEV sketch（不含轨迹 planner / VLA）。
+最小复现：用前视 RGB 条件生成未来 BEV sketch（不含轨迹 planner / VLA）。
 
-扩散后端为 **DDPM 噪声日程 + DDIM 层间更新**（默认 `ddim_eta=0`），不是论文原文的 Flow Matching。
+扩散为 **标准 ε-预测 + 多步 DDIM**（默认 `num_inference_steps=50`，`ddim_eta=0`）。无 RBD、无 LiDAR、无自车 status。
 
 ## 环境
 
@@ -18,28 +18,30 @@ export PYTHONPATH=/data_minio/data0/diffusionDrive:/data_minio/data0/diffusionDr
 | 路径 | 用途 |
 |------|------|
 | `$OPENSCENE_DATA_ROOT/navsim_logs/{trainval,test}` | 标注 / ego / 相机元数据 |
-| `$OPENSCENE_DATA_ROOT/sensor_blobs/{trainval,test}` | 相机图像（trainval 不完整，Dataset 自动过滤缺 L0/F0/R0 样本） |
+| `$OPENSCENE_DATA_ROOT/sensor_blobs/{trainval,test}` | 前视 CAM_F0 图像（缺 F0 样本会被过滤） |
 | `$NUPLAN_MAPS_ROOT` | HD map，用于在线栅格化 sketch GT |
 
-**GT 仅来自地图矢量 + 帧级标注**，不使用其他模型伪标签。
+**条件输入**：仅 `CAM_F0` RGB（裁剪后 resize 到 `3×256×512`）。
+
+**GT**：地图矢量 + 帧级标注栅格化后，再乘前视 FOV mask（`fov_scale=1.6`，与 `visualization/export_hdmap_fov_f0.py` 一致）；外视野置 0。
 
 ## 模型要点
 
 - Sketch：`C×T×H×W = 4×8×128×256`（road / centerline / vehicle / pedestrian）
 - DC-AE：压到约 96 latent tokens（`4×8×12`）
-- RBD：K=5 Transformer blocks；训练 teacher-forcing 在 `{800,600,400,200,0}` 上学 ε；推理一次 forward 内做 K 次 DDIM step
+- DenoiseTransformer：`num_blocks` 层堆叠；训练随机 `t` 预测 ε；推理多步 DDIM
 
 ## 训练
 
 ```bash
-# 1) DC-AE 重建
+# 1) DC-AE 重建（FOV-masked GT）
 bash scripts/train_dcae.sh
 
-# 2) RBD + DDIM（需先有 DC-AE ckpt）
-bash scripts/train_rbd.sh
+# 2) 标准 DDIM（需先有 DC-AE ckpt）
+bash scripts/train_ddim.sh
 
 # 3) 可视化
 bash scripts/infer.sh
 ```
 
-调试可用 `MAX_SCENES=32 bash scripts/train_dcae.sh`。配置见 `configs/default.yaml`。
+调试可用 `MAX_SCENES=16 bash scripts/train_dcae.sh`。配置见 `configs/default.yaml`。

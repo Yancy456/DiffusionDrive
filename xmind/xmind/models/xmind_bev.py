@@ -1,16 +1,16 @@
-"""Full X-Mind BEV world-model: camera/status condition + RBD + DC-AE."""
+"""Full X-Mind BEV world-model: front-camera condition + DDIM + DC-AE."""
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Dict, Optional
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 from xmind.models.dcae import DCAE
-from xmind.models.image_encoder import ImageEncoder, StatusEncoder
-from xmind.models.rbd_transformer import RBDTransformer
+from xmind.models.ddim_transformer import DenoiseTransformer
+from xmind.models.image_encoder import ImageEncoder
 
 
 class XMindBEV(nn.Module):
@@ -23,11 +23,10 @@ class XMindBEV(nn.Module):
         ffn_dim: int = 1024,
         dropout: float = 0.0,
         num_train_timesteps: int = 1000,
-        timesteps: Optional[list] = None,
+        num_inference_steps: int = 50,
         ddim_eta: float = 0.0,
         image_arch: str = "resnet34",
         image_pretrained_path: Optional[str] = None,
-        status_dim: int = 8,
         freeze_dcae: bool = True,
         sketch_hw: tuple = (128, 256),
     ) -> None:
@@ -42,9 +41,8 @@ class XMindBEV(nn.Module):
         self.image_encoder = ImageEncoder(
             arch=image_arch, out_dim=embed_dim, pretrained_path=image_pretrained_path
         )
-        self.status_encoder = StatusEncoder(in_dim=status_dim, out_dim=embed_dim)
         num_tokens = dcae.latent_h * dcae.latent_w
-        self.rbd = RBDTransformer(
+        self.denoise = DenoiseTransformer(
             latent_channels=dcae.latent_channels,
             num_tokens=num_tokens,
             embed_dim=embed_dim,
@@ -53,19 +51,16 @@ class XMindBEV(nn.Module):
             ffn_dim=ffn_dim,
             dropout=dropout,
             num_train_timesteps=num_train_timesteps,
-            timesteps=timesteps,
+            num_inference_steps=num_inference_steps,
             ddim_eta=ddim_eta,
         )
 
-    def encode_context(self, camera: torch.Tensor, status: torch.Tensor) -> torch.Tensor:
-        img_tokens = self.image_encoder(camera)
-        status_tok = self.status_encoder(status)
-        return torch.cat([status_tok, img_tokens], dim=1)
+    def encode_context(self, camera: torch.Tensor) -> torch.Tensor:
+        return self.image_encoder(camera)
 
     def forward_train(
         self,
         camera: torch.Tensor,
-        status: torch.Tensor,
         sketch: torch.Tensor,
     ) -> Dict[str, torch.Tensor]:
         """
@@ -77,8 +72,8 @@ class XMindBEV(nn.Module):
         if not dcae_trainable:
             z0 = z0.detach()
 
-        context = self.encode_context(camera, status)
-        loss_eps, _, x0_hat = self.rbd.forward_train(z0, context)
+        context = self.encode_context(camera)
+        loss_eps, _, x0_hat = self.denoise.forward_train(z0, context)
 
         recon = self.dcae.decode(x0_hat, out_size=self.sketch_hw)
         if sketch.ndim == 5:
@@ -95,9 +90,9 @@ class XMindBEV(nn.Module):
         }
 
     @torch.no_grad()
-    def forward_infer(self, camera: torch.Tensor, status: torch.Tensor) -> Dict[str, torch.Tensor]:
-        context = self.encode_context(camera, status)
-        z = self.rbd.forward_infer(
+    def forward_infer(self, camera: torch.Tensor) -> Dict[str, torch.Tensor]:
+        context = self.encode_context(camera)
+        z = self.denoise.forward_infer(
             context,
             latent_hw=(self.dcae.latent_h, self.dcae.latent_w),
         )

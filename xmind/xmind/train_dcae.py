@@ -60,8 +60,10 @@ def main() -> None:
         sketch_width=sketch_cfg["width"],
         pixel_size=sketch_cfg["pixel_size"],
         bev_radius=sketch_cfg["bev_radius"],
-        require_cameras=False,
-        load_cameras=False,
+        require_cameras=data_cfg.get("require_cameras", True),
+        load_cameras=True,
+        apply_fov_mask=True,
+        fov_scale=float(data_cfg.get("fov_scale", 1.6)),
     )
     loader = DataLoader(
         dataset,

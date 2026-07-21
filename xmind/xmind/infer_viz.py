@@ -50,7 +50,7 @@ def sketch_to_rgb(sketch_cthw: np.ndarray, t: int = 0) -> np.ndarray:
 
 def build_model(cfg: dict, ckpt_path: Path, device: torch.device) -> XMindBEV:
     dcae_cfg = cfg["dcae"]
-    rbd_cfg = cfg["rbd"]
+    ddim_cfg = cfg["ddim"]
     sketch_cfg = cfg["sketch"]
     dcae = DCAE(
         in_channels=dcae_cfg["in_channels"],
@@ -61,17 +61,16 @@ def build_model(cfg: dict, ckpt_path: Path, device: torch.device) -> XMindBEV:
     )
     model = XMindBEV(
         dcae=dcae,
-        embed_dim=rbd_cfg["embed_dim"],
-        num_heads=rbd_cfg["num_heads"],
-        num_blocks=rbd_cfg["num_blocks"],
-        ffn_dim=rbd_cfg["ffn_dim"],
-        dropout=rbd_cfg["dropout"],
-        num_train_timesteps=rbd_cfg["num_train_timesteps"],
-        timesteps=rbd_cfg["timesteps"],
-        ddim_eta=float(rbd_cfg.get("ddim_eta", 0.0)),
-        image_arch=rbd_cfg["image_arch"],
-        image_pretrained_path=rbd_cfg.get("image_pretrained_path"),
-        status_dim=rbd_cfg["status_dim"],
+        embed_dim=ddim_cfg["embed_dim"],
+        num_heads=ddim_cfg["num_heads"],
+        num_blocks=ddim_cfg["num_blocks"],
+        ffn_dim=ddim_cfg["ffn_dim"],
+        dropout=ddim_cfg["dropout"],
+        num_train_timesteps=ddim_cfg["num_train_timesteps"],
+        num_inference_steps=ddim_cfg["num_inference_steps"],
+        ddim_eta=float(ddim_cfg.get("ddim_eta", 0.0)),
+        image_arch=ddim_cfg["image_arch"],
+        image_pretrained_path=ddim_cfg.get("image_pretrained_path"),
         freeze_dcae=True,
         sketch_hw=(sketch_cfg["height"], sketch_cfg["width"]),
     )
@@ -120,6 +119,8 @@ def main() -> None:
         bev_radius=sketch_cfg["bev_radius"],
         require_cameras=True,
         load_cameras=True,
+        apply_fov_mask=True,
+        fov_scale=float(data_cfg.get("fov_scale", 1.6)),
     )
     loader = DataLoader(dataset, batch_size=1, shuffle=False, collate_fn=collate_sketch_batch)
 
@@ -131,9 +132,8 @@ def main() -> None:
         if saved >= num_samples:
             break
         camera = batch["camera"].to(device)
-        status = batch["status"].to(device)
         gt = batch["sketch"][0].cpu().numpy()
-        pred = model.forward_infer(camera, status)["sketch"][0].cpu().numpy()
+        pred = model.forward_infer(camera)["sketch"][0].cpu().numpy()
         token = batch["token"][0]
 
         fig, axes = plt.subplots(2, 4, figsize=(14, 6))

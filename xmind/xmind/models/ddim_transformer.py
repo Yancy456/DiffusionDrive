@@ -1,8 +1,8 @@
-"""Recurrent Block Diffusion Transformer with layered DDIM denoising."""
+"""Standard ε-prediction Transformer with multi-step DDIM sampling."""
 
 from __future__ import annotations
 
-from typing import List, Optional, Sequence, Tuple
+from typing import Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -37,7 +37,7 @@ class TimestepEmbedding(nn.Module):
         return self.mlp(self.sinusoidal(timesteps, self.dim))
 
 
-class RBDBlock(nn.Module):
+class DenoiseBlock(nn.Module):
     def __init__(self, dim: int, num_heads: int, ffn_dim: int, dropout: float = 0.0) -> None:
         super().__init__()
         self.self_attn = nn.MultiheadAttention(dim, num_heads, dropout=dropout, batch_first=True)
@@ -71,12 +71,12 @@ class RBDBlock(nn.Module):
         return x
 
 
-class RBDTransformer(nn.Module):
+class DenoiseTransformer(nn.Module):
     """
-    K Transformer blocks = K discrete denoising steps on a DDPM noise schedule.
+    Stacked Transformer blocks for ε-prediction at a single timestep.
 
-    Train: teacher-forcing — block k sees x_{t_k} and predicts epsilon.
-    Infer: serial DDIM updates (default eta=0) across blocks in one forward.
+    Train: sample t ~ U(0, T-1), predict noise on x_t.
+    Infer: multi-step DDIM (default eta=0).
     """
 
     def __init__(
@@ -89,7 +89,7 @@ class RBDTransformer(nn.Module):
         ffn_dim: int = 1024,
         dropout: float = 0.0,
         num_train_timesteps: int = 1000,
-        timesteps: Optional[Sequence[int]] = None,
+        num_inference_steps: int = 50,
         ddim_eta: float = 0.0,
     ) -> None:
         super().__init__()
@@ -97,16 +97,15 @@ class RBDTransformer(nn.Module):
         self.num_tokens = num_tokens
         self.embed_dim = embed_dim
         self.num_blocks = num_blocks
+        self.num_train_timesteps = num_train_timesteps
+        self.num_inference_steps = int(num_inference_steps)
         self.ddim_eta = float(ddim_eta)
-        self.timesteps = list(timesteps) if timesteps is not None else [800, 600, 400, 200, 0]
-        assert len(self.timesteps) == num_blocks
 
         self.in_proj = nn.Linear(latent_channels, embed_dim)
-        self.out_proj = nn.Linear(embed_dim, latent_channels)
         self.pos_emb = nn.Parameter(torch.randn(1, num_tokens, embed_dim) * 0.02)
         self.time_embed = TimestepEmbedding(embed_dim)
         self.blocks = nn.ModuleList(
-            [RBDBlock(embed_dim, num_heads, ffn_dim, dropout) for _ in range(num_blocks)]
+            [DenoiseBlock(embed_dim, num_heads, ffn_dim, dropout) for _ in range(num_blocks)]
         )
         self.eps_head = nn.Sequential(
             nn.LayerNorm(embed_dim),
@@ -121,12 +120,6 @@ class RBDTransformer(nn.Module):
             beta_schedule="linear",
             clip_sample=False,
         )
-        # Register K discrete inference steps matching configured timesteps.
-        self._set_infer_timesteps()
-
-    def _set_infer_timesteps(self, device: Optional[torch.device] = None) -> None:
-        """Register K inference steps. With T=1000,K=5 this yields [800,600,400,200,0]."""
-        self.scheduler.set_timesteps(num_inference_steps=self.num_blocks, device=device)
 
     def _tokens_from_latent(self, z: torch.Tensor) -> torch.Tensor:
         return z.flatten(2).transpose(1, 2).contiguous()
@@ -136,57 +129,42 @@ class RBDTransformer(nn.Module):
         h, w = hw
         return tokens.transpose(1, 2).reshape(b, c, h, w)
 
-    def predict_eps(
+    def forward(
         self,
-        block: RBDBlock,
-        x_tokens: torch.Tensor,
-        context: torch.Tensor,
+        x: torch.Tensor,
         t: torch.Tensor,
+        context: torch.Tensor,
     ) -> torch.Tensor:
-        h = self.in_proj(x_tokens) + self.pos_emb
+        """Predict ε for noisy latent x at timestep(s) t. Returns (B, C, H, W)."""
+        hw = (x.shape[-2], x.shape[-1])
+        h = self.in_proj(self._tokens_from_latent(x)) + self.pos_emb
         t_emb = self.time_embed(t)
-        h = block(h, context, t_emb)
-        return self.eps_head(h)
+        for block in self.blocks:
+            h = block(h, context, t_emb)
+        eps_tok = self.eps_head(h)
+        return self._latent_from_tokens(eps_tok, hw)
 
     def forward_train(
         self,
         z0: torch.Tensor,
         context: torch.Tensor,
-    ) -> Tuple[torch.Tensor, List[torch.Tensor], torch.Tensor]:
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
-        Teacher-forcing: each block sees GT-noised latent at its t_k.
-        Returns mean eps MSE, per-block eps preds, and an x0 estimate from the
-        first (highest-noise) step for optional image loss.
+        Random-t ε-MSE training.
+        Returns loss_eps, eps_hat, x0_hat.
         """
         device = z0.device
         b = z0.shape[0]
-        hw = (z0.shape[-2], z0.shape[-1])
         noise = torch.randn_like(z0)
-        losses: List[torch.Tensor] = []
-        eps_preds: List[torch.Tensor] = []
-        x0_hat = z0
+        t = torch.randint(0, self.num_train_timesteps, (b,), device=device, dtype=torch.long)
+        xt = self.scheduler.add_noise(z0, noise, t)
+        eps_hat = self.forward(xt, t, context)
+        loss_eps = torch.mean((eps_hat - noise) ** 2)
 
-        for block, t_val in zip(self.blocks, self.timesteps):
-            t = torch.full((b,), t_val, device=device, dtype=torch.long)
-            if t_val == 0:
-                xt = z0
-                target = torch.zeros_like(noise)
-            else:
-                xt = self.scheduler.add_noise(z0, noise, t)
-                target = noise
-            xt_tokens = self._tokens_from_latent(xt)
-            eps_hat = self.predict_eps(block, xt_tokens, context, t)
-            eps_hat_lat = self._latent_from_tokens(eps_hat, hw)
-            losses.append(torch.mean((eps_hat_lat - target) ** 2))
-            eps_preds.append(eps_hat_lat)
-
-            if t_val > 0:
-                # pred_original_sample from epsilon parameterization
-                alphas_cumprod = self.scheduler.alphas_cumprod.to(device=device, dtype=z0.dtype)
-                a_bar = alphas_cumprod[t_val]
-                x0_hat = (xt - (1.0 - a_bar).sqrt() * eps_hat_lat) / a_bar.sqrt().clamp_min(1e-8)
-
-        return torch.stack(losses).mean(), eps_preds, x0_hat
+        alphas_cumprod = self.scheduler.alphas_cumprod.to(device=device, dtype=z0.dtype)
+        a_bar = alphas_cumprod[t].view(b, 1, 1, 1)
+        x0_hat = (xt - (1.0 - a_bar).sqrt() * eps_hat) / a_bar.sqrt().clamp_min(1e-8)
+        return loss_eps, eps_hat, x0_hat
 
     @torch.no_grad()
     def forward_infer(
@@ -195,31 +173,27 @@ class RBDTransformer(nn.Module):
         latent_hw: Tuple[int, int],
         generator: Optional[torch.Generator] = None,
         eta: Optional[float] = None,
+        num_inference_steps: Optional[int] = None,
     ) -> torch.Tensor:
-        """One forward: x_T -> K DDIM block updates -> x0."""
+        """Multi-step DDIM from pure noise to x0."""
         device = context.device
         b = context.shape[0]
         h, w = latent_hw
         c = self.latent_channels
         eta_val = self.ddim_eta if eta is None else float(eta)
+        steps = self.num_inference_steps if num_inference_steps is None else int(num_inference_steps)
 
-        self._set_infer_timesteps(device=device)
-        infer_ts = [int(t) for t in self.scheduler.timesteps.tolist()]
-        assert len(infer_ts) == self.num_blocks
-
+        self.scheduler.set_timesteps(num_inference_steps=steps, device=device)
         x = torch.randn(b, c, h, w, device=device, generator=generator)
-        for block, t_val in zip(self.blocks, infer_ts):
+        for t_val in self.scheduler.timesteps:
             t = torch.full((b,), int(t_val), device=device, dtype=torch.long)
-            x_tokens = self._tokens_from_latent(x)
-            eps_hat = self.predict_eps(block, x_tokens, context, t)
-            eps_hat_lat = self._latent_from_tokens(eps_hat, (h, w))
+            eps_hat = self.forward(x, t, context)
             step_out = self.scheduler.step(
-                eps_hat_lat,
+                eps_hat,
                 int(t_val),
                 x,
                 eta=eta_val,
                 generator=generator,
             )
             x = step_out.prev_sample
-
         return x
