@@ -30,19 +30,21 @@ def load_config(path: str) -> dict:
 
 
 def sketch_to_rgb(sketch_cthw: np.ndarray, t: int = 0) -> np.ndarray:
-    """Combine multi-hot channels at time t into an RGB preview."""
-    # sketch: (C,T,H,W)
+    """Combine multi-hot channels at time t into an RGB preview (hdmap palette)."""
+    # sketch: (C,T,H,W) — lane / crosswalk / vehicle / pedestrian / bicycle
+    colors = [
+        np.array([0.72, 0.85, 0.95]),  # lane
+        np.array([0.25, 0.35, 0.85]),  # crosswalk
+        np.array([0.95, 0.35, 0.65]),  # vehicle
+        np.array([0.55, 0.20, 0.75]),  # pedestrian
+        np.array([0.15, 0.75, 0.55]),  # bicycle
+    ]
     c = sketch_cthw[:, t]
     h, w = c.shape[1], c.shape[2]
     rgb = np.zeros((h, w, 3), dtype=np.float32)
-    # road gray, centerline yellow, vehicle blue, pedestrian red
-    colors = [
-        np.array([0.35, 0.35, 0.35]),
-        np.array([0.9, 0.85, 0.2]),
-        np.array([0.2, 0.45, 0.95]),
-        np.array([0.95, 0.25, 0.25]),
-    ]
     for i, col in enumerate(colors):
+        if i >= c.shape[0]:
+            break
         m = c[i] > 0.5
         rgb[m] = col
     return np.clip(rgb, 0, 1)

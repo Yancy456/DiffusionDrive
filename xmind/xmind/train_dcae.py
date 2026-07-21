@@ -31,8 +31,6 @@ def load_config(path: str) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=str, default=str(_XMIND / "configs" / "default.yaml"))
-    parser.add_argument("--max-scenes", type=int, default=None)
-    parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
@@ -44,7 +42,10 @@ def main() -> None:
     maps_root = os.environ.get("NUPLAN_MAPS_ROOT", data_cfg["nuplan_maps_root"])
     os.environ["NUPLAN_MAPS_ROOT"] = maps_root
 
-    max_scenes = args.max_scenes if args.max_scenes is not None else data_cfg.get("max_scenes")
+    max_scenes = dcae_cfg["max_scenes"]
+    batch_size = dcae_cfg["batch_size"]
+    device = torch.device(dcae_cfg["device"])
+    use_amp = bool(dcae_cfg["amp"]) and device.type == "cuda"
 
     dataset = NavsimSketchDataset(
         openscene_data_root=openscene,
@@ -52,29 +53,33 @@ def main() -> None:
         split=data_cfg["train_split"],
         num_history_frames=data_cfg["num_history_frames"],
         num_future_frames=data_cfg["num_future_frames"],
-        frame_interval=data_cfg.get("frame_interval", 1),
-        has_route=data_cfg.get("has_route", True),
+        frame_interval=data_cfg["frame_interval"],
+        has_route=data_cfg["has_route"],
         max_scenes=max_scenes,
         sketch_frames=sketch_cfg["num_frames"],
         sketch_height=sketch_cfg["height"],
         sketch_width=sketch_cfg["width"],
         pixel_size=sketch_cfg["pixel_size"],
         bev_radius=sketch_cfg["bev_radius"],
-        require_cameras=data_cfg.get("require_cameras", True),
+        require_cameras=data_cfg["require_cameras"],
         load_cameras=True,
         apply_fov_mask=True,
-        fov_scale=float(data_cfg.get("fov_scale", 1.6)),
+        fov_scale=float(data_cfg["fov_scale"]),
     )
     loader = DataLoader(
         dataset,
-        batch_size=dcae_cfg["batch_size"],
+        batch_size=batch_size,
         shuffle=True,
         num_workers=dcae_cfg["num_workers"],
         collate_fn=collate_sketch_batch,
         pin_memory=True,
     )
 
-    device = torch.device(args.device)
+    # nearest upsample in DCAE lacks bf16 kernels on torch 2.0 + this CUDA build
+    amp_dtype = torch.float16
+    scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
+    print(f"[dcae] amp={use_amp} dtype={amp_dtype if use_amp else torch.float32} device={device}")
+
     model = DCAE(
         in_channels=dcae_cfg["in_channels"],
         latent_channels=dcae_cfg["latent_channels"],
@@ -94,14 +99,16 @@ def main() -> None:
         n = 0
         pbar = tqdm(loader, desc=f"dcae epoch {epoch}")
         for batch in pbar:
-            sketch = batch["sketch"].to(device)
-            _, recon = model(sketch)
-            b, c, t, h, w = sketch.shape
-            target = sketch.reshape(b, c * t, h, w)
-            loss = F.mse_loss(recon, target)
+            sketch = batch["sketch"].to(device, non_blocking=True)
             opt.zero_grad(set_to_none=True)
-            loss.backward()
-            opt.step()
+            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                _, recon = model(sketch)
+                b, c, t, h, w = sketch.shape
+                target = sketch.reshape(b, c * t, h, w)
+                loss = F.mse_loss(recon, target)
+            scaler.scale(loss).backward()
+            scaler.step(opt)
+            scaler.update()
             running += loss.item() * b
             n += b
             pbar.set_postfix(loss=loss.item())

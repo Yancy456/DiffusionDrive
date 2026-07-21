@@ -9,7 +9,7 @@ import numpy as np
 import numpy.typing as npt
 import torch
 from shapely import affinity
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import Polygon
 
 from nuplan.common.actor_state.oriented_box import OrientedBox
 from nuplan.common.actor_state.state_representation import StateSE2
@@ -23,12 +23,23 @@ from navsim.planning.simulation.planner.pdm_planner.utils.pdm_geometry_utils imp
 )
 
 
-# Channel layout: road / centerline / vehicle / pedestrian
-SKETCH_CHANNEL_NAMES = ("road", "centerline", "vehicle", "pedestrian")
+# Aligned with visualization/export_hdmap_fov_f0 (no centerline, no ego)
+SKETCH_CHANNEL_NAMES = ("lane", "crosswalk", "vehicle", "pedestrian", "bicycle")
+NUM_SKETCH_CHANNELS = len(SKETCH_CHANNEL_NAMES)
+
+_MIN_AGENT_SIZE = 0.6  # pedestrian / bicycle, same as hdmap viz
 
 
 class SketchRasterizer:
-    """Rasterize multi-hot BEV sketches in a fixed ego frame."""
+    """Rasterize multi-hot BEV sketches in a fixed ego frame.
+
+    Pixel convention matches ``visualization/export_hdmap_fov_f0.py``:
+      ego at bottom-center, forward UP, left LEFT.
+      forward_m = (height - 1) * pixel_size
+      lateral  = +/- (width / 2) * pixel_size
+
+    Channels: lane (LANE+LANE_CONNECTOR) / crosswalk / vehicle / pedestrian / bicycle.
+    """
 
     def __init__(
         self,
@@ -41,6 +52,7 @@ class SketchRasterizer:
         self.width = width
         self.pixel_size = pixel_size
         self.bev_radius = bev_radius
+        self.forward_m = (height - 1) * pixel_size
         self.frame_hw = (height, width)
 
     def rasterize_frame(
@@ -56,26 +68,27 @@ class SketchRasterizer:
         Boxes in ``annotations`` are in ``ego_pose`` local frame; map is queried
         around ``ego_pose`` then warped into ``origin_pose``.
         """
-        sketch = np.zeros((4, self.height, self.width), dtype=np.float32)
+        sketch = np.zeros((NUM_SKETCH_CHANNELS, self.height, self.width), dtype=np.float32)
 
-        # road
+        # lane: LANE + LANE_CONNECTOR polygons (same as hdmap viz)
         sketch[0] = self._map_polygon_mask(
-            map_api,
-            ego_pose,
-            origin_pose,
-            [SemanticMapLayer.LANE, SemanticMapLayer.INTERSECTION],
-        ).astype(np.float32)
-        # centerline
-        sketch[1] = self._map_linestring_mask(
             map_api,
             ego_pose,
             origin_pose,
             [SemanticMapLayer.LANE, SemanticMapLayer.LANE_CONNECTOR],
         ).astype(np.float32)
-        # vehicles / pedestrians (boxes transformed into origin frame)
+        # crosswalk
+        sketch[1] = self._map_polygon_mask(
+            map_api,
+            ego_pose,
+            origin_pose,
+            [SemanticMapLayer.CROSSWALK],
+        ).astype(np.float32)
+
         boxes_origin = self._boxes_to_origin(annotations, ego_pose, origin_pose)
         sketch[2] = self._box_mask(boxes_origin, TrackedObjectType.VEHICLE).astype(np.float32)
         sketch[3] = self._box_mask(boxes_origin, TrackedObjectType.PEDESTRIAN).astype(np.float32)
+        sketch[4] = self._box_mask(boxes_origin, TrackedObjectType.BICYCLE).astype(np.float32)
         return sketch
 
     def rasterize_sequence(
@@ -104,12 +117,10 @@ class SketchRasterizer:
         out: List[Tuple[str, npt.NDArray[np.float32]]] = []
         for name, box in zip(annotations.names, annotations.boxes):
             x, y, z, length, width, height, heading = box
-            # local (ego) -> global
             c, s = np.cos(ego_pose.heading), np.sin(ego_pose.heading)
             gx = ego_pose.x + c * x - s * y
             gy = ego_pose.y + s * x + c * y
             gheading = ego_pose.heading + heading
-            # global -> origin local
             rel = convert_absolute_to_relative_se2_array(
                 origin_pose,
                 np.array([[gx, gy, gheading]], dtype=np.float64),
@@ -126,7 +137,7 @@ class SketchRasterizer:
         boxes: List[Tuple[str, npt.NDArray[np.float32]]],
         target_type: TrackedObjectType,
     ) -> npt.NDArray[np.bool_]:
-        mask = np.zeros(self.frame_hw[::-1], dtype=np.uint8)
+        mask = np.zeros(self.frame_hw, dtype=np.uint8)
         for name, box in boxes:
             if name not in tracked_object_types:
                 continue
@@ -134,11 +145,13 @@ class SketchRasterizer:
                 continue
             x, y, heading = float(box[0]), float(box[1]), float(box[-1])
             length, width, height = float(box[3]), float(box[4]), float(box[5])
+            if target_type in (TrackedObjectType.PEDESTRIAN, TrackedObjectType.BICYCLE):
+                length = max(length, _MIN_AGENT_SIZE)
+                width = max(width, _MIN_AGENT_SIZE)
             agent_box = OrientedBox(StateSE2(x, y, heading), length, width, height)
             exterior = np.array(agent_box.geometry.exterior.coords).reshape((-1, 1, 2))
             exterior = self._coords_to_pixel(exterior)
             cv2.fillPoly(mask, [exterior], color=255)
-        mask = np.rot90(mask)[::-1]
         return mask > 0
 
     def _map_polygon_mask(
@@ -151,36 +164,13 @@ class SketchRasterizer:
         map_object_dict = map_api.get_proximal_map_objects(
             point=query_pose.point, radius=self.bev_radius, layers=layers
         )
-        mask = np.zeros(self.frame_hw[::-1], dtype=np.uint8)
+        mask = np.zeros(self.frame_hw, dtype=np.uint8)
         for layer in layers:
             for map_object in map_object_dict[layer]:
                 polygon: Polygon = self._geometry_local_coords(map_object.polygon, origin_pose)
                 exterior = np.array(polygon.exterior.coords).reshape((-1, 1, 2))
                 exterior = self._coords_to_pixel(exterior)
                 cv2.fillPoly(mask, [exterior], color=255)
-        mask = np.rot90(mask)[::-1]
-        return mask > 0
-
-    def _map_linestring_mask(
-        self,
-        map_api: AbstractMap,
-        query_pose: StateSE2,
-        origin_pose: StateSE2,
-        layers: List[SemanticMapLayer],
-    ) -> npt.NDArray[np.bool_]:
-        map_object_dict = map_api.get_proximal_map_objects(
-            point=query_pose.point, radius=self.bev_radius, layers=layers
-        )
-        mask = np.zeros(self.frame_hw[::-1], dtype=np.uint8)
-        for layer in layers:
-            for map_object in map_object_dict[layer]:
-                linestring: LineString = self._geometry_local_coords(
-                    map_object.baseline_path.linestring, origin_pose
-                )
-                points = np.array(linestring.coords).reshape((-1, 1, 2))
-                points = self._coords_to_pixel(points)
-                cv2.polylines(mask, [points], isClosed=False, color=255, thickness=2)
-        mask = np.rot90(mask)[::-1]
         return mask > 0
 
     @staticmethod
@@ -193,5 +183,9 @@ class SketchRasterizer:
         return affinity.affine_transform(translated, [a, b, d, e, 0, 0])
 
     def _coords_to_pixel(self, coords: npt.NDArray[np.float64]) -> npt.NDArray[np.int32]:
-        pixel_center = np.array([[0.0, self.width / 2.0]])
-        return ((coords / self.pixel_size) + pixel_center).astype(np.int32)
+        """Map ego-local (x_forward, y_left) → image (col, row); ego@bottom, forward UP."""
+        x = coords[..., 0]
+        y = coords[..., 1]
+        col = (self.width / 2.0 - y / self.pixel_size)
+        row = (self.forward_m - x) / self.pixel_size
+        return np.stack([col, row], axis=-1).astype(np.int32)

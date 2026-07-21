@@ -1,4 +1,8 @@
-"""CAM_F0 FOV mask for SketchRasterizer BEV coordinates."""
+"""CAM_F0 FOV mask for SketchRasterizer BEV coordinates.
+
+Aligned with ``visualization/export_hdmap_fov_f0.build_f0_fov_mask``:
+  ego at bottom-center, forward UP, left LEFT.
+"""
 
 from __future__ import annotations
 
@@ -18,17 +22,18 @@ def build_f0_fov_mask_for_sketch(
     fov_scale: float = 1.6,
 ) -> npt.NDArray[np.bool_]:
     """
-    Binary FOV mask aligned with SketchRasterizer output (H, W).
+    Binary FOV mask aligned with SketchRasterizer / hdmap FOV convention (H, W).
 
-    Sketch convention (after rot90[::-1]):
-      x_forward = (row + 0.5) * pixel_size
-      y_left    = (col + 0.5 - width / 2) * pixel_size
+      forward_m = (height - 1) * pixel_size
+      x_forward = forward_m - (row + 0.5) * pixel_size
+      y_left    = (width / 2 - (col + 0.5)) * pixel_size
     """
+    forward_m = (height - 1) * pixel_size
     rows = np.arange(height)
     cols = np.arange(width)
     cc, rr = np.meshgrid(cols, rows)
-    x = (rr + 0.5) * pixel_size
-    y = (cc + 0.5 - width / 2.0) * pixel_size
+    x = forward_m - (rr + 0.5) * pixel_size
+    y = (width / 2.0 - (cc + 0.5)) * pixel_size
     n = height * width
     lidar_pc = np.zeros((LidarIndex.POSITION.stop, n), dtype=np.float32)
     lidar_pc[0] = x.reshape(-1).astype(np.float32)

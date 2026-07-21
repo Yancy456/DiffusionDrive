@@ -1,5 +1,6 @@
 # X-Mind BEV Sketch + standard DDIM (front-camera FOV)
 # Requires: conda activate diffusionD
+# Run hyper-params live here; bash only launches with --config.
 
 data:
   openscene_data_root: /data_minio/data0/openscene_navsim
@@ -10,12 +11,11 @@ data:
   num_future_frames: 10
   frame_interval: 1
   has_route: true
-  max_scenes: null  # set int to limit for debug
   require_cameras: true  # filter samples missing CAM_F0 at current frame
   fov_scale: 1.6
 
 sketch:
-  num_channels: 4  # road, centerline, vehicle, pedestrian
+  num_channels: 5  # lane, crosswalk, vehicle, pedestrian, bicycle
   num_frames: 8
   height: 128
   width: 256
@@ -23,15 +23,18 @@ sketch:
   bev_radius: 32.0
 
 dcae:
-  in_channels: 32  # C * T
+  in_channels: 40  # C * T
   latent_channels: 4
   latent_h: 8
   latent_w: 12  # 8*12 = 96 tokens
   base_channels: 64
   lr: 1.0e-4
-  batch_size: 8
-  num_workers: 4
-  max_epochs: 20
+  batch_size: 128
+  num_workers: 32
+  max_epochs: 5
+  max_scenes: 10000
+  device: cuda
+  amp: true
   save_dir: /data_minio/data0/diffusionDrive/xmind/exp/dcae
 
 ddim:
@@ -42,14 +45,17 @@ ddim:
   dropout: 0.0
   num_train_timesteps: 1000
   num_inference_steps: 50
-  # DDIM eta: 0 = deterministic (default); (0,1] adds inter-step noise
+  # DDIM eta: 0 = deterministic; (0,1] adds inter-step noise
   ddim_eta: 0.0
   image_arch: resnet34
   image_pretrained_path: /data_minio/data0/DiffusionDrive/checkpoints/resnet34.a1_in1k.pth
   lr: 1.0e-4
-  batch_size: 4
+  batch_size: 64  # per-GPU; global = batch_size * num_visible_gpus
   num_workers: 4
-  max_epochs: 30
+  max_epochs: 20
+  max_scenes: 10000
+  device: cuda
+  amp: true
   lambda_eps: 1.0
   lambda_img: 0.1
   freeze_dcae: true
@@ -60,3 +66,11 @@ infer:
   checkpoint: /data_minio/data0/diffusionDrive/xmind/exp/ddim/best.pt
   output_dir: /data_minio/data0/diffusionDrive/xmind/exp/viz
   num_samples: 8
+
+# Visualize actual NavsimSketchDataset model inputs (camera + FOV-masked sketch)
+viz_model_input:
+  split: test
+  num_samples: 8
+  max_scenes: 64
+  show_times: [0, 2, 4, 7]
+  output_dir: /data_minio/data0/diffusionDrive/xmind/exp/viz_model_input

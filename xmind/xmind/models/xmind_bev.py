@@ -58,6 +58,11 @@ class XMindBEV(nn.Module):
     def encode_context(self, camera: torch.Tensor) -> torch.Tensor:
         return self.image_encoder(camera)
 
+    def forward(self, camera: torch.Tensor, sketch: torch.Tensor) -> tuple:
+        """DataParallel entry: returns (loss_eps, loss_img)."""
+        out = self.forward_train(camera, sketch)
+        return out["loss_eps"], out["loss_img"]
+
     def forward_train(
         self,
         camera: torch.Tensor,
