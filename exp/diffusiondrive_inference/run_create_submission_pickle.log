@@ -1,0 +1,14 @@
+[2026-07-20 09:40:47,417][timm.models._builder][INFO] - Loading pretrained weights from Hugging Face hub (timm/resnet34.a1_in1k)
+[2026-07-20 09:40:57,442][timm.models._hub][INFO] - [timm/resnet34.a1_in1k] Safe alternative available for 'pytorch_model.bin' (as 'model.safetensors'). Loading weights using safetensors.
+[2026-07-20 09:40:58,331][timm.models._builder][INFO] - Missing keys (fc.weight, fc.bias) discovered while loading pretrained weights. This is expected if model is being adapted.
+[2026-07-20 09:41:03,065][__main__][INFO] - Building Agent Input Loader
+[2026-07-20 09:41:51,718][timm.models._builder][INFO] - Loading pretrained weights from Hugging Face hub (timm/resnet34.a1_in1k)
+[2026-07-20 09:42:01,747][timm.models._hub][INFO] - [timm/resnet34.a1_in1k] Safe alternative available for 'pytorch_model.bin' (as 'model.safetensors'). Loading weights using safetensors.
+[2026-07-20 09:42:03,319][timm.models._builder][INFO] - Missing keys (fc.weight, fc.bias) discovered while loading pretrained weights. This is expected if model is being adapted.
+[2026-07-20 09:42:10,059][__main__][INFO] - Building Agent Input Loader
+[2026-07-20 09:43:10,893][timm.models._builder][INFO] - Loading pretrained weights from Hugging Face hub (timm/resnet34.a1_in1k)
+[2026-07-20 09:43:20,919][timm.models._hub][INFO] - [timm/resnet34.a1_in1k] Safe alternative available for 'pytorch_model.bin' (as 'model.safetensors'). Loading weights using safetensors.
+[2026-07-20 09:43:22,192][timm.models._builder][INFO] - Missing keys (fc.weight, fc.bias) discovered while loading pretrained weights. This is expected if model is being adapted.
+[2026-07-20 09:43:28,297][__main__][INFO] - Building Agent Input Loader
+[2026-07-20 09:44:38,626][__main__][INFO] - Your submission filed was saved to /data_minio/data0/diffusionDrive/exp/diffusiondrive_inference/submission.pkl
+[2026-07-20 09:47:11,613][__main__][INFO] - Your submission filed was saved to /data_minio/data0/diffusionDrive/exp/diffusiondrive_inference/submission.pkl

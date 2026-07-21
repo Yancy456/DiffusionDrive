@@ -1,0 +1,24 @@
+---
+description: 默认使用 diffusionD conda 环境运行命令
+alwaysApply: true
+---
+
+# Conda 环境
+
+本项目默认使用 **diffusionD** conda 环境。
+
+## 运行命令前
+
+- 执行 Python 脚本、训练、评测、安装依赖前，先激活环境：
+  ```bash
+  conda activate diffusionD
+  ```
+- 在 Shell 工具中运行命令时，使用：
+  ```bash
+  source "$(conda info --base)/etc/profile.d/conda.sh" && conda activate diffusionD && <command>
+  ```
+- 不要默认使用 `navsim` 或其他环境，除非用户明确要求切换。
+
+## Bash 脚本
+
+新增或修改 `scripts/**/*.sh` 时，在脚本开头注明所需环境，或在文档中说明需先 `conda activate diffusionD`。

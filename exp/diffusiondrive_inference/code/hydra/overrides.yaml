@@ -1,0 +1,11 @@
+- train_test_split=navtest
+- agent=diffusiondrive_agent
+- agent.checkpoint_path=/data_minio/data0/diffusionDrive/checkpoints/diffusiondrive_navsim_88p1_PDMS
+- experiment_name=diffusiondrive_inference
+- output_dir=/data_minio/data0/diffusionDrive/exp/diffusiondrive_inference
+- team_name=local
+- authors=local
+- email=local@local
+- institution=local
+- country=China
+- train_test_split.scene_filter.max_scenes=10

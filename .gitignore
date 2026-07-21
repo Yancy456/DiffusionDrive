@@ -1,0 +1,8 @@
+cache/
+checkpoints/
+*.pyc
+navsim.egg-info/
+*.pt
+*.png
+*.jpg
+*.pkl

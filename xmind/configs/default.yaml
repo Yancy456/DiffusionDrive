@@ -1,0 +1,63 @@
+# X-Mind BEV Sketch + RBD (layered DDIM) default config
+# Requires: conda activate diffusionD
+
+data:
+  openscene_data_root: /data_minio/data0/openscene_navsim
+  nuplan_maps_root: /data_minio/data0/openscene_navsim/maps
+  train_split: trainval
+  eval_split: test
+  num_history_frames: 4
+  num_future_frames: 10
+  frame_interval: 1
+  has_route: true
+  max_scenes: null  # set int to limit for debug
+  require_cameras: true  # filter samples missing L0/F0/R0 at current frame
+
+sketch:
+  num_channels: 4  # road, centerline, vehicle, pedestrian
+  num_frames: 8
+  height: 128
+  width: 256
+  pixel_size: 0.25
+  bev_radius: 32.0
+
+dcae:
+  in_channels: 32  # C * T
+  latent_channels: 4
+  latent_h: 8
+  latent_w: 12  # 8*12 = 96 tokens
+  base_channels: 64
+  lr: 1.0e-4
+  batch_size: 8
+  num_workers: 4
+  max_epochs: 20
+  save_dir: /data_minio/data0/diffusionDrive/xmind/exp/dcae
+
+rbd:
+  embed_dim: 256
+  num_heads: 8
+  num_blocks: 5  # K
+  ffn_dim: 1024
+  dropout: 0.0
+  num_train_timesteps: 1000
+  # discrete denoising timesteps for K=5 blocks (high noise -> clean)
+  timesteps: [800, 600, 400, 200, 0]
+  # DDIM eta: 0 = deterministic (default); (0,1] adds inter-step noise
+  ddim_eta: 0.0
+  image_arch: resnet34
+  image_pretrained_path: /data_minio/data0/DiffusionDrive/checkpoints/resnet34.a1_in1k.pth
+  status_dim: 8  # cmd(4) + vel(2) + acc(2)
+  lr: 1.0e-4
+  batch_size: 4
+  num_workers: 4
+  max_epochs: 30
+  lambda_eps: 1.0
+  lambda_img: 0.1
+  freeze_dcae: true
+  dcae_ckpt: /data_minio/data0/diffusionDrive/xmind/exp/dcae/best.pt
+  save_dir: /data_minio/data0/diffusionDrive/xmind/exp/rbd
+
+infer:
+  checkpoint: /data_minio/data0/diffusionDrive/xmind/exp/rbd/best.pt
+  output_dir: /data_minio/data0/diffusionDrive/xmind/exp/viz
+  num_samples: 8
