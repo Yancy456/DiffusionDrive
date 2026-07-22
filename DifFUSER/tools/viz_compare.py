@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""DifFUSER inference viz: cameras + lidar input, GT map, Pred map."""
+
+import argparse
+import copy
+import io
+import os
+from pathlib import Path
+
+import cv2
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import mmcv
+import numpy as np
+import torch
+import yaml
+from mmcv import Config
+from mmcv.parallel import MMDistributedDataParallel
+from mmcv.runner import load_checkpoint, wrap_fp16_model
+from torch.utils.data import Subset
+from torchpack import distributed as dist
+from torchpack.utils.config import configs
+from tqdm import tqdm
+
+from mmdet3d.core import LiDARInstance3DBoxes
+from mmdet3d.core.utils.visualize import MAP_PALETTE, OBJECT_PALETTE
+from mmdet3d.datasets import build_dataloader, build_dataset
+from mmdet3d.models import build_model
+
+
+def recursive_eval(obj, globals=None):
+    if globals is None:
+        globals = copy.deepcopy(obj)
+    if isinstance(obj, dict):
+        for key in obj:
+            obj[key] = recursive_eval(obj[key], globals)
+    elif isinstance(obj, list):
+        for k, val in enumerate(obj):
+            obj[k] = recursive_eval(val, globals)
+    elif isinstance(obj, str) and obj.startswith("${") and obj.endswith("}"):
+        obj = eval(obj[2:-1], globals)
+        obj = recursive_eval(obj, globals)
+    return obj
+
+
+def load_run_config(path):
+    with open(path, "r") as f:
+        return yaml.safe_load(f)
+
+
+def put_title(image, title, bar_h=32):
+    out = image.copy()
+    cv2.rectangle(out, (0, 0), (out.shape[1], bar_h), (30, 30, 30), -1)
+    cv2.putText(
+        out,
+        title,
+        (10, bar_h - 8),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.7,
+        (255, 255, 255),
+        2,
+        cv2.LINE_AA,
+    )
+    return out
+
+
+def resize_h(image, height):
+    h, w = image.shape[:2]
+    if h == height:
+        return image
+    new_w = max(1, int(round(w * height / h)))
+    return cv2.resize(image, (new_w, height), interpolation=cv2.INTER_AREA)
+
+
+def resize_square(image, size):
+    return cv2.resize(image, (size, size), interpolation=cv2.INTER_AREA)
+
+
+def hstack_images(images, gap=6, gap_color=(255, 255, 255)):
+    if not images:
+        return np.zeros((1, 1, 3), dtype=np.uint8)
+    h = max(im.shape[0] for im in images)
+    padded = []
+    for im in images:
+        if im.shape[0] < h:
+            pad = np.full((h - im.shape[0], im.shape[1], 3), gap_color, dtype=np.uint8)
+            im = np.vstack([im, pad])
+        padded.append(im)
+    total_w = sum(im.shape[1] for im in padded) + gap * (len(padded) - 1)
+    canvas = np.full((h, total_w, 3), gap_color, dtype=np.uint8)
+    x = 0
+    for im in padded:
+        canvas[:, x : x + im.shape[1]] = im
+        x += im.shape[1] + gap
+    return canvas
+
+
+def vstack_images(images, gap=6, gap_color=(255, 255, 255)):
+    if not images:
+        return np.zeros((1, 1, 3), dtype=np.uint8)
+    w = max(im.shape[1] for im in images)
+    padded = []
+    for im in images:
+        if im.shape[1] < w:
+            pad = np.full((im.shape[0], w - im.shape[1], 3), gap_color, dtype=np.uint8)
+            im = np.hstack([im, pad])
+        padded.append(im)
+    total_h = sum(im.shape[0] for im in padded) + gap * (len(padded) - 1)
+    canvas = np.full((total_h, w, 3), gap_color, dtype=np.uint8)
+    y = 0
+    for im in padded:
+        canvas[y : y + im.shape[0], :] = im
+        y += im.shape[0] + gap
+    return canvas
+
+
+def render_map(masks, classes):
+    canvas = np.zeros((*masks.shape[-2:], 3), dtype=np.uint8)
+    canvas[:] = (240, 240, 240)
+    for k, name in enumerate(classes):
+        if name in MAP_PALETTE:
+            canvas[masks[k], :] = MAP_PALETTE[name]
+    return np.ascontiguousarray(np.rot90(canvas, 1))
+
+
+def draw_boxes_on_camera(image_bgr, bboxes, labels, transform, classes, thickness=2):
+    canvas = image_bgr.copy()
+    if bboxes is None or len(bboxes) == 0:
+        return canvas
+    corners = bboxes.corners
+    num_bboxes = corners.shape[0]
+    coords = np.concatenate(
+        [corners.reshape(-1, 3), np.ones((num_bboxes * 8, 1))], axis=-1
+    )
+    transform = copy.deepcopy(transform).reshape(4, 4)
+    coords = coords @ transform.T
+    coords = coords.reshape(-1, 8, 4)
+    indices = np.all(coords[..., 2] > 0, axis=1)
+    coords = coords[indices]
+    labels = labels[indices]
+    if coords.shape[0] == 0:
+        return canvas
+    indices = np.argsort(-np.min(coords[..., 2], axis=1))
+    coords = coords[indices]
+    labels = labels[indices]
+    coords = coords.reshape(-1, 4)
+    coords[:, 2] = np.clip(coords[:, 2], a_min=1e-5, a_max=1e5)
+    coords[:, 0] /= coords[:, 2]
+    coords[:, 1] /= coords[:, 2]
+    coords = coords[..., :2].reshape(-1, 8, 2)
+    for index in range(coords.shape[0]):
+        name = classes[int(labels[index])]
+        color = OBJECT_PALETTE[name]
+        for start, end in [
+            (0, 1),
+            (0, 3),
+            (0, 4),
+            (1, 2),
+            (1, 5),
+            (3, 2),
+            (3, 7),
+            (4, 5),
+            (4, 7),
+            (2, 6),
+            (5, 6),
+            (6, 7),
+        ]:
+            cv2.line(
+                canvas,
+                tuple(coords[index, start].astype(np.int32)),
+                tuple(coords[index, end].astype(np.int32)),
+                color,
+                thickness,
+                cv2.LINE_AA,
+            )
+    return canvas
+
+
+def render_lidar(points, xlim, ylim, size=400, bboxes=None, labels=None, classes=None):
+    fig = plt.figure(figsize=(4, 4), dpi=size // 4)
+    ax = plt.gca()
+    ax.set_xlim(*xlim)
+    ax.set_ylim(*ylim)
+    ax.set_aspect(1)
+    ax.set_axis_off()
+    if points is not None and len(points) > 0:
+        # downsample for speed
+        if points.shape[0] > 80000:
+            sel = np.random.RandomState(0).choice(points.shape[0], 80000, replace=False)
+            pts = points[sel]
+        else:
+            pts = points
+        ax.scatter(pts[:, 0], pts[:, 1], s=0.15, c="black", linewidths=0)
+    if bboxes is not None and len(bboxes) > 0:
+        coords = bboxes.corners[:, [0, 3, 7, 4, 0], :2]
+        for index in range(coords.shape[0]):
+            name = classes[int(labels[index])]
+            color = np.array(OBJECT_PALETTE[name]) / 255.0
+            ax.plot(
+                coords[index, :, 0],
+                coords[index, :, 1],
+                linewidth=1.5,
+                color=color,
+            )
+    buf = io.BytesIO()
+    fig.savefig(
+        buf,
+        format="png",
+        facecolor=(240 / 255, 240 / 255, 240 / 255),
+        bbox_inches="tight",
+        pad_inches=0,
+    )
+    plt.close(fig)
+    buf.seek(0)
+    data = np.frombuffer(buf.getvalue(), dtype=np.uint8)
+    img = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    return resize_square(img, size)
+
+
+def main():
+    dist.init()
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", required=True)
+    args = parser.parse_args()
+
+    run_cfg = load_run_config(args.config)
+    model_config = run_cfg["model_config"]
+    checkpoint = run_cfg["checkpoint"]
+    split = run_cfg["split"]
+    out_dir = run_cfg["out_dir"]
+    max_samples = int(run_cfg["max_samples"])
+    map_score = float(run_cfg["map_score"])
+    workers_per_gpu = int(run_cfg["workers_per_gpu"])
+    sample_stride = int(run_cfg["sample_stride"])
+    camera_thumb_h = int(run_cfg["camera_thumb_h"])
+    panel_size = int(run_cfg["panel_size"])
+    draw_gt_boxes = bool(run_cfg["draw_gt_boxes"])
+
+    configs.load(model_config, recursive=True)
+    cfg = Config(recursive_eval(configs), filename=model_config)
+
+    torch.backends.cudnn.benchmark = cfg.cudnn_benchmark
+    torch.cuda.set_device(dist.local_rank())
+
+    dataset = build_dataset(cfg.data[split])
+    if sample_stride <= 0:
+        indices = list(range(min(max_samples, len(dataset))))
+    else:
+        indices = []
+        i = 0
+        while len(indices) < max_samples and i < len(dataset):
+            indices.append(i)
+            i += sample_stride
+    dataset = Subset(dataset, indices)
+
+    dataflow = build_dataloader(
+        dataset,
+        samples_per_gpu=1,
+        workers_per_gpu=workers_per_gpu,
+        dist=True,
+        shuffle=False,
+    )
+
+    cfg.model.train_cfg = None
+    model = build_model(cfg.model, test_cfg=cfg.get("test_cfg"))
+    fp16_cfg = cfg.get("fp16", None)
+    if fp16_cfg is not None:
+        wrap_fp16_model(model)
+    load_checkpoint(model, checkpoint, map_location="cpu")
+    model = MMDistributedDataParallel(
+        model.cuda(),
+        device_ids=[torch.cuda.current_device()],
+        broadcast_buffers=False,
+    )
+    model.eval()
+
+    out_root = Path(out_dir)
+    panel_dir = out_root / "panel"
+    parts_dir = out_root / "parts"
+    panel_dir.mkdir(parents=True, exist_ok=True)
+    parts_dir.mkdir(parents=True, exist_ok=True)
+
+    cam_names = [
+        "CAM_FRONT",
+        "CAM_FRONT_RIGHT",
+        "CAM_FRONT_LEFT",
+        "CAM_BACK",
+        "CAM_BACK_LEFT",
+        "CAM_BACK_RIGHT",
+    ]
+    xlim = [cfg.point_cloud_range[d] for d in [0, 3]]
+    ylim = [cfg.point_cloud_range[d] for d in [1, 4]]
+
+    saved = 0
+    for data in tqdm(dataflow, desc="viz_compare"):
+        metas = data["metas"].data[0][0]
+        name = "{}-{}".format(metas["timestamp"], metas["token"])
+
+        gt_masks = data["gt_masks_bev"].data[0].numpy().astype(bool)
+        with torch.no_grad():
+            outputs = model(**data)
+        pred_masks = outputs[0]["masks_bev"].cpu().numpy() >= map_score
+
+        gt_bboxes = None
+        gt_labels = None
+        if draw_gt_boxes and "gt_bboxes_3d" in data:
+            gt_bboxes = data["gt_bboxes_3d"].data[0][0]
+            gt_labels = data["gt_labels_3d"].data[0][0].numpy()
+            if not isinstance(gt_bboxes, LiDARInstance3DBoxes):
+                gt_bboxes = LiDARInstance3DBoxes(
+                    gt_bboxes.tensor, box_dim=gt_bboxes.tensor.shape[-1]
+                )
+
+        # cameras
+        cam_tiles = []
+        filenames = metas["filename"]
+        for k, image_path in enumerate(filenames):
+            image = mmcv.imread(image_path)
+            title = cam_names[k] if k < len(cam_names) else f"CAM_{k}"
+            if draw_gt_boxes and gt_bboxes is not None:
+                image = draw_boxes_on_camera(
+                    image,
+                    gt_bboxes,
+                    gt_labels,
+                    metas["lidar2image"][k],
+                    cfg.object_classes,
+                )
+            # mmcv.imread is BGR; convert to RGB for panel
+            image_rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+            tile = put_title(resize_h(image_rgb, camera_thumb_h), f"Input {title}")
+            cam_tiles.append(tile)
+            mmcv.imwrite(
+                cv2.cvtColor(tile, cv2.COLOR_RGB2BGR),
+                str(parts_dir / f"{name}_{title}.png"),
+            )
+        cams_row = hstack_images(cam_tiles)
+
+        # lidar
+        points = data["points"].data[0][0].numpy()
+        lidar_img = render_lidar(
+            points,
+            xlim,
+            ylim,
+            size=panel_size,
+            bboxes=gt_bboxes if draw_gt_boxes else None,
+            labels=gt_labels if draw_gt_boxes else None,
+            classes=cfg.object_classes,
+        )
+        lidar_img = put_title(lidar_img, "Input LiDAR (+GT boxes)" if draw_gt_boxes else "Input LiDAR")
+
+        gt_img = put_title(resize_square(render_map(gt_masks, cfg.map_classes), panel_size), "GT Map")
+        pred_img = put_title(
+            resize_square(render_map(pred_masks, cfg.map_classes), panel_size), "Pred Map"
+        )
+        bottom = hstack_images([lidar_img, gt_img, pred_img])
+
+        # match widths
+        target_w = max(cams_row.shape[1], bottom.shape[1])
+        if cams_row.shape[1] < target_w:
+            pad = np.full(
+                (cams_row.shape[0], target_w - cams_row.shape[1], 3), 255, dtype=np.uint8
+            )
+            cams_row = np.hstack([cams_row, pad])
+        if bottom.shape[1] < target_w:
+            pad = np.full(
+                (bottom.shape[0], target_w - bottom.shape[1], 3), 255, dtype=np.uint8
+            )
+            bottom = np.hstack([bottom, pad])
+
+        panel = vstack_images([cams_row, bottom])
+        panel_path = str(panel_dir / f"{name}_panel.png")
+        mmcv.imwrite(cv2.cvtColor(panel, cv2.COLOR_RGB2BGR), panel_path)
+
+        mmcv.imwrite(cv2.cvtColor(lidar_img, cv2.COLOR_RGB2BGR), str(parts_dir / f"{name}_lidar.png"))
+        mmcv.imwrite(cv2.cvtColor(gt_img, cv2.COLOR_RGB2BGR), str(parts_dir / f"{name}_gt_map.png"))
+        mmcv.imwrite(cv2.cvtColor(pred_img, cv2.COLOR_RGB2BGR), str(parts_dir / f"{name}_pred_map.png"))
+
+        saved += 1
+        print(f"[saved {saved}/{len(indices)}] {panel_path}", flush=True)
+
+    if dist.is_master():
+        print(f"Done. Panels: {panel_dir}", flush=True)
+    # avoid torch/mpi teardown segfault
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()

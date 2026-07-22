@@ -51,21 +51,22 @@ ddim:
   image_pretrained_path: /data_minio/data0/DiffusionDrive/checkpoints/resnet34.a1_in1k.pth
   lr: 1.0e-4
   batch_size: 64  # per-GPU; global = batch_size * num_visible_gpus
-  num_workers: 4
-  max_epochs: 20
+  num_workers: 32
+  max_epochs: 60
   max_scenes: 10000
+  eval_max_scenes: 2000
   device: cuda
   amp: true
   lambda_eps: 1.0
   lambda_img: 0.1
-  freeze_dcae: true
+  freeze_dcae: false
   dcae_ckpt: /data_minio/data0/diffusionDrive/xmind/exp/dcae/best.pt
   save_dir: /data_minio/data0/diffusionDrive/xmind/exp/ddim
 
 infer:
   checkpoint: /data_minio/data0/diffusionDrive/xmind/exp/ddim/best.pt
   output_dir: /data_minio/data0/diffusionDrive/xmind/exp/viz
-  num_samples: 8
+  num_samples: 32
 
 # Visualize actual NavsimSketchDataset model inputs (camera + FOV-masked sketch)
 viz_model_input:

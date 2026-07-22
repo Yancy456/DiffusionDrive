@@ -27,7 +27,7 @@ export PYTHONPATH=/data_minio/data0/diffusionDrive:/data_minio/data0/diffusionDr
 
 ## 模型要点
 
-- Sketch：`C×T×H×W = 4×8×128×256`（road / centerline / vehicle / pedestrian）
+- Sketch：`C×T×H×W = 5×8×128×256`（lane / crosswalk / vehicle / pedestrian / bicycle）
 - DC-AE：压到约 96 latent tokens（`4×8×12`）
 - DenoiseTransformer：`num_blocks` 层堆叠；训练随机 `t` 预测 ε；推理多步 DDIM
 

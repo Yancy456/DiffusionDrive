@@ -70,11 +70,13 @@ def build_model(cfg: dict, ckpt_path: Path, device: torch.device) -> XMindBEV:
         dropout=ddim_cfg["dropout"],
         num_train_timesteps=ddim_cfg["num_train_timesteps"],
         num_inference_steps=ddim_cfg["num_inference_steps"],
-        ddim_eta=float(ddim_cfg.get("ddim_eta", 0.0)),
+        ddim_eta=float(ddim_cfg["ddim_eta"]),
         image_arch=ddim_cfg["image_arch"],
-        image_pretrained_path=ddim_cfg.get("image_pretrained_path"),
+        image_pretrained_path=ddim_cfg["image_pretrained_path"],
         freeze_dcae=True,
         sketch_hw=(sketch_cfg["height"], sketch_cfg["width"]),
+        sketch_channels=sketch_cfg["num_channels"],
+        sketch_frames=sketch_cfg["num_frames"],
     )
     ckpt = torch.load(ckpt_path, map_location="cpu")
     model.load_state_dict(ckpt["model"], strict=False)
@@ -111,8 +113,8 @@ def main() -> None:
         split=split,
         num_history_frames=data_cfg["num_history_frames"],
         num_future_frames=data_cfg["num_future_frames"],
-        frame_interval=data_cfg.get("frame_interval", 1),
-        has_route=data_cfg.get("has_route", True),
+        frame_interval=data_cfg["frame_interval"],
+        has_route=data_cfg["has_route"],
         max_scenes=max(num_samples * 4, 32),
         sketch_frames=sketch_cfg["num_frames"],
         sketch_height=sketch_cfg["height"],
@@ -122,7 +124,7 @@ def main() -> None:
         require_cameras=True,
         load_cameras=True,
         apply_fov_mask=True,
-        fov_scale=float(data_cfg.get("fov_scale", 1.6)),
+        fov_scale=float(data_cfg["fov_scale"]),
     )
     loader = DataLoader(dataset, batch_size=1, shuffle=False, collate_fn=collate_sketch_batch)
 

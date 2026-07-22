@@ -6,3 +6,8 @@ navsim.egg-info/
 *.png
 *.jpg
 *.pkl
+*.c
+*.h
+*.cu
+*.cpp
+*.so

@@ -29,10 +29,20 @@ class XMindBEV(nn.Module):
         image_pretrained_path: Optional[str] = None,
         freeze_dcae: bool = True,
         sketch_hw: tuple = (128, 256),
+        sketch_channels: int = 5,
+        sketch_frames: int = 8,
     ) -> None:
         super().__init__()
+        expected_in_channels = sketch_channels * sketch_frames
+        if dcae.in_channels != expected_in_channels:
+            raise ValueError(
+                f"DCAE in_channels={dcae.in_channels}, but sketch_channels * "
+                f"sketch_frames={sketch_channels} * {sketch_frames}={expected_in_channels}"
+            )
         self.dcae = dcae
         self.sketch_hw = sketch_hw
+        self.sketch_channels = sketch_channels
+        self.sketch_frames = sketch_frames
         if freeze_dcae:
             for p in self.dcae.parameters():
                 p.requires_grad = False
@@ -102,8 +112,12 @@ class XMindBEV(nn.Module):
             latent_hw=(self.dcae.latent_h, self.dcae.latent_w),
         )
         recon = self.dcae.decode(z, out_size=self.sketch_hw)
-        c = 4
-        t = recon.shape[1] // c
-        sketch = recon.reshape(recon.shape[0], c, t, recon.shape[-2], recon.shape[-1])
+        sketch = recon.reshape(
+            recon.shape[0],
+            self.sketch_channels,
+            self.sketch_frames,
+            recon.shape[-2],
+            recon.shape[-1],
+        )
         sketch = sketch.clamp(0.0, 1.0)
         return {"sketch": sketch, "latent": z, "recon_flat": recon}

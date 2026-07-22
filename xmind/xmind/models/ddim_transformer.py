@@ -120,6 +120,23 @@ class DenoiseTransformer(nn.Module):
             beta_schedule="linear",
             clip_sample=False,
         )
+        # Register schedule as buffer so DataParallel moves it per replica.
+        # DDIMScheduler is not nn.Module; shared scheduler state breaks multi-GPU.
+        self.register_buffer(
+            "alphas_cumprod",
+            self.scheduler.alphas_cumprod.clone(),
+            persistent=False,
+        )
+
+    def _add_noise(
+        self,
+        z0: torch.Tensor,
+        noise: torch.Tensor,
+        t: torch.Tensor,
+    ) -> torch.Tensor:
+        b = z0.shape[0]
+        a_bar = self.alphas_cumprod[t].to(dtype=z0.dtype).view(b, 1, 1, 1)
+        return a_bar.sqrt() * z0 + (1.0 - a_bar).sqrt() * noise
 
     def _tokens_from_latent(self, z: torch.Tensor) -> torch.Tensor:
         return z.flatten(2).transpose(1, 2).contiguous()
@@ -157,12 +174,11 @@ class DenoiseTransformer(nn.Module):
         b = z0.shape[0]
         noise = torch.randn_like(z0)
         t = torch.randint(0, self.num_train_timesteps, (b,), device=device, dtype=torch.long)
-        xt = self.scheduler.add_noise(z0, noise, t)
+        xt = self._add_noise(z0, noise, t)
         eps_hat = self.forward(xt, t, context)
         loss_eps = torch.mean((eps_hat - noise) ** 2)
 
-        alphas_cumprod = self.scheduler.alphas_cumprod.to(device=device, dtype=z0.dtype)
-        a_bar = alphas_cumprod[t].view(b, 1, 1, 1)
+        a_bar = self.alphas_cumprod[t].to(dtype=z0.dtype).view(b, 1, 1, 1)
         x0_hat = (xt - (1.0 - a_bar).sqrt() * eps_hat) / a_bar.sqrt().clamp_min(1e-8)
         return loss_eps, eps_hat, x0_hat
 
