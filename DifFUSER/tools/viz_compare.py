@@ -178,6 +178,47 @@ def draw_boxes_on_camera(image_bgr, bboxes, labels, transform, classes, thicknes
     return canvas
 
 
+def render_bev_feat(feat, size=400):
+    """Visualize BEV feature map as channel-L2 heatmap (JET)."""
+    if isinstance(feat, torch.Tensor):
+        x = feat.detach().float()
+        if x.dim() == 4:
+            x = x[0]
+        heat = torch.norm(x, dim=0).cpu().numpy()
+    else:
+        heat = feat
+    heat = heat - heat.min()
+    denom = heat.max()
+    if denom > 0:
+        heat = heat / denom
+    heat = np.ascontiguousarray(np.rot90(heat, 1))
+    heat_u8 = (heat * 255.0).astype(np.uint8)
+    color = cv2.applyColorMap(heat_u8, cv2.COLORMAP_JET)
+    color = cv2.cvtColor(color, cv2.COLOR_BGR2RGB)
+    return resize_square(color, size)
+
+
+def attach_bev_feature_hooks(core_model):
+    """Capture camera/lidar BEV features during forward."""
+    holder = {}
+    orig_cam = core_model.extract_camera_features
+    orig_lidar = core_model.extract_lidar_features
+
+    def cam_hook(*args, **kwargs):
+        feat = orig_cam(*args, **kwargs)
+        holder["camera"] = feat.detach()
+        return feat
+
+    def lidar_hook(*args, **kwargs):
+        feat = orig_lidar(*args, **kwargs)
+        holder["lidar"] = feat.detach()
+        return feat
+
+    core_model.extract_camera_features = cam_hook
+    core_model.extract_lidar_features = lidar_hook
+    return holder
+
+
 def render_lidar(points, xlim, ylim, size=400, bboxes=None, labels=None, classes=None):
     fig = plt.figure(figsize=(4, 4), dpi=size // 4)
     ax = plt.gca()
@@ -239,6 +280,7 @@ def main():
     camera_thumb_h = int(run_cfg["camera_thumb_h"])
     panel_size = int(run_cfg["panel_size"])
     draw_gt_boxes = bool(run_cfg["draw_gt_boxes"])
+    viz_modality_bev = bool(run_cfg["viz_modality_bev"])
 
     configs.load(model_config, recursive=True)
     cfg = Config(recursive_eval(configs), filename=model_config)
@@ -277,6 +319,7 @@ def main():
         broadcast_buffers=False,
     )
     model.eval()
+    bev_feats = attach_bev_feature_hooks(model.module) if viz_modality_bev else {}
 
     out_root = Path(out_dir)
     panel_dir = out_root / "panel"
@@ -301,6 +344,8 @@ def main():
         name = "{}-{}".format(metas["timestamp"], metas["token"])
 
         gt_masks = data["gt_masks_bev"].data[0].numpy().astype(bool)
+        if viz_modality_bev:
+            bev_feats.clear()
         with torch.no_grad():
             outputs = model(**data)
         pred_masks = outputs[0]["masks_bev"].cpu().numpy() >= map_score
@@ -356,7 +401,30 @@ def main():
         pred_img = put_title(
             resize_square(render_map(pred_masks, cfg.map_classes), panel_size), "Pred Map"
         )
-        bottom = hstack_images([lidar_img, gt_img, pred_img])
+
+        bottom_tiles = [lidar_img]
+        if viz_modality_bev:
+            if "camera" not in bev_feats or "lidar" not in bev_feats:
+                raise RuntimeError(
+                    f"BEV features missing after forward: keys={list(bev_feats.keys())}"
+                )
+            cam_bev = put_title(
+                render_bev_feat(bev_feats["camera"], size=panel_size), "Camera BEV"
+            )
+            lidar_bev = put_title(
+                render_bev_feat(bev_feats["lidar"], size=panel_size), "LiDAR BEV"
+            )
+            bottom_tiles.extend([cam_bev, lidar_bev])
+            mmcv.imwrite(
+                cv2.cvtColor(cam_bev, cv2.COLOR_RGB2BGR),
+                str(parts_dir / f"{name}_camera_bev.png"),
+            )
+            mmcv.imwrite(
+                cv2.cvtColor(lidar_bev, cv2.COLOR_RGB2BGR),
+                str(parts_dir / f"{name}_lidar_bev.png"),
+            )
+        bottom_tiles.extend([gt_img, pred_img])
+        bottom = hstack_images(bottom_tiles)
 
         # match widths
         target_w = max(cams_row.shape[1], bottom.shape[1])

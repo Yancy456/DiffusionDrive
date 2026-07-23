@@ -1,0 +1,27 @@
+{
+  "latex-workshop.latex.tools": [
+    {
+      "name": "tectonic",
+      "command": "/data_minio/data0/diffusionDrive/latex_paper/bin/tectonic",
+      "args": [
+        "-X",
+        "compile",
+        "%DOCFILE%.tex",
+        "--synctex",
+        "--keep-logs",
+        "--keep-intermediates"
+      ],
+      "env": {}
+    }
+  ],
+  "latex-workshop.latex.recipes": [
+    {
+      "name": "tectonic",
+      "tools": ["tectonic"]
+    }
+  ],
+  "latex-workshop.latex.recipe.default": "first",
+  "latex-workshop.latex.autoBuild.run": "onSave",
+  "latex-workshop.view.pdf.viewer": "tab",
+  "latex-workshop.latex.outDir": "%DIR%"
+}

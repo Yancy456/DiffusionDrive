@@ -11,3 +11,6 @@ navsim.egg-info/
 *.cu
 *.cpp
 *.so
+DifFUSER/viz
+*.zip
+latex_paper/bin/tectonic

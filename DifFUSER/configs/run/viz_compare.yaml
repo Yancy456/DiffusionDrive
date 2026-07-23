@@ -1,4 +1,4 @@
-# DifFUSER 推理对比可视化（相机 + LiDAR + GT/Pred map）
+# DifFUSER 推理对比可视化（相机 + LiDAR + 双模态 BEV + GT/Pred map）
 model_config: configs/nuscenes/seg/diffuser.yaml
 checkpoint: pretrained/DifFUSER-seg.pth
 split: val
@@ -10,7 +10,9 @@ seed: 0
 sample_stride: 200
 # 面板中相机缩略图短边
 camera_thumb_h: 180
-# LiDAR / map 面板边长
+# LiDAR / map / BEV 面板边长
 panel_size: 400
 # 是否在相机/LiDAR 上叠加 GT 3D 框
 draw_gt_boxes: true
+# 是否可视化相机/LiDAR 编码器输出的 BEV 特征
+viz_modality_bev: true
