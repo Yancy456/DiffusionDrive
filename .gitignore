@@ -1,16 +1,67 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Build / packaging
+build/
+dist/
+*.whl
+
+# Caches / checkpoints / weights
 cache/
 checkpoints/
-*.pyc
-navsim.egg-info/
 *.pt
+*.pth
+*.ckpt
+*.pkl
+
+# Logs / experiment outputs
+*.log
+wandb/
+lightning_logs/
+outputs/
+exp/
+
+# Media / archives
 *.png
 *.jpg
-*.pkl
+*.jpeg
+*.zip
+*.tar
+*.tar.gz
+
+# Compiled / generated sources (extension builds)
 *.c
 *.h
 *.cu
 *.cpp
-*.so
+
+# IDE / OS
+.idea/
+.DS_Store
+__MACOSX/
+Thumbs.db
+
+# LaTeX intermediates
+*.aux
+*.out
+*.toc
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+*.bbl
+*.blg
+
+# Project-specific
 DifFUSER/viz
-*.zip
 latex_paper/bin/tectonic
+navsim.egg-info/
