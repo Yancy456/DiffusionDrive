@@ -1,23 +1,18 @@
 import argparse
-import copy
 import os
 import random
 import time
-from datetime import datetime
 
 import numpy as np
 import torch
 from mmcv import Config
 from torchpack.environ import auto_set_run_dir, set_run_dir
 from torchpack.utils.config import configs
-import torch.multiprocessing as mp
 from mmdet3d.apis import train_model
 from mmdet3d.datasets import build_dataset
 from mmdet3d.models import build_model
-from mmdet3d.utils import get_root_logger, convert_sync_batchnorm, recursive_eval
+from mmdet3d.utils import get_root_logger, recursive_eval
 
-
-from torch.nn.parallel import DistributedDataParallel as DDP
 
 def setup(rank, world_size):
     print(f"Setting up distributed environment: rank {rank}, world size {world_size}")
@@ -35,17 +30,10 @@ def main():
     parser.add_argument("--local_rank", type=int, default=0)
     parser.add_argument("config", metavar="FILE", help="config file")
     parser.add_argument("--run-dir", metavar="DIR", help="run directory")
-    # use wandb or not, default is True
-    parser.add_argument("--nowandb", action="store_true", help="use wandb or not")
-    # resume_id
-    parser.add_argument("--resume", type=str, help="resume wandb logging")
     args, opts = parser.parse_known_args()
     args.local_rank = int(os.environ.get('LOCAL_RANK', 0))
     world_size =torch.cuda.device_count()
     setup(args.local_rank, world_size)
-    # mp.spawn(setup, args=(args.local_rank, world_size,), nprocs=4)
-    # setup_process, args=(world_size, "29500"), nprocs=4)
-
 
     print("Loading configuration.")
     configs.load(args.config, recursive=True)
@@ -92,7 +80,6 @@ def main():
     datasets = [build_dataset(cfg.data.train)]
 
     print("Building model.")
-    print(f"Debug: local_rank = {args.local_rank}, nowandb = {args.nowandb}")
 
     model = build_model(cfg.model)
     model.init_weights()
@@ -100,34 +87,6 @@ def main():
         model = torch.nn.SyncBatchNorm.convert_sync_batchnorm(model)
 
     model.cuda(args.local_rank)
-    # model = DDP(model, device_ids=[args.local_rank], output_device=args.local_rank)
-    print(f"Debug: local_rank = {args.local_rank}, nowandb = {args.nowandb}")
-    if args.local_rank == 0 and not args.nowandb:
-        import wandb
-        # get the name
-        group_name = cfg.run_dir.split("/")[-1]
-        # run_name = group_name + datetime.now().strftime("-%d/%m_%H:%M")
-        save_dir = f'../runs/{group_name}'
-        os.makedirs(save_dir, exist_ok=True)
-
-        wandb.init(
-            project="diffuser",
-            entity="ldtho-97",
-            config=cfg._cfg_dict,
-            sync_tensorboard=True,
-            dir = save_dir,
-            name=group_name,
-            resume="must" if args.resume else None,
-            id=args.resume if args.resume else None,
-        )
-        # log the transfusion.py file
-        # wandb.save("../mmdet3d/models/fusers/diffuser.py")
-
-
-        # wandb.watch(model, optimizer,
-        #             log="all", log_freq=100,log_graph=True)
-
-
 
     logger.info(f"Model:\n{model}")
     print("Starting training process.")
@@ -145,4 +104,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-# RDMAV_FORK_SAFE=1 python -m torch.distributed.launch  --nproc_per_node=4  --use_env  tools/train.py  configs/nuscenes/det/transfusion/secfpn/camera+lidar/swint_v0p075/diffuser-cam640.yaml  --model.encoders.camera.backbone.init_cfg.checkpoint pretrained/swint-nuimages-pretrained.pth  --load_from pretrained/lidar-only-det.pth  --run-dir runs/test
+# RDMAV_FORK_SAFE=1 python -m torch.distributed.launch  --nproc_per_node=4  --use_env  train_eval/train.py  configs/nuscenes/det/transfusion/secfpn/camera+lidar/swint_v0p075/diffuser-cam640.yaml  --model.encoders.camera.backbone.init_cfg.checkpoint pretrained/swint-nuimages-pretrained.pth  --load_from pretrained/lidar-only-det.pth  --run-dir runs/test

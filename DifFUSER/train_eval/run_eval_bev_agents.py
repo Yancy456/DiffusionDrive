@@ -62,7 +62,7 @@ def main() -> None:
         "-np",
         "1",
         "python",
-        "tools/test.py",
+        "train_eval/test.py",
         model_config,
         str(checkpoint.relative_to(script_root)),
         "--eval",
@@ -100,7 +100,7 @@ def main() -> None:
         "-np",
         "1",
         "python",
-        "tools/viz_compare.py",
+        "train_eval/viz_compare.py",
         "--config",
         str(viz_cfg_path.relative_to(script_root)),
     ]

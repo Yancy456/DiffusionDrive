@@ -331,6 +331,11 @@ LaTeX Info: Redefining \nameref on input line 50.
 LaTeX Font Warning: Font shape `TU/ptm/m/sc' undefined
 (Font)              using `TU/ptm/m/n' instead on input line 54.
 
+
+Underfull \hbox (badness 2142) in paragraph at lines 54--54
+[]\TU/ptm/m/n/17.28 MindDrive: Effective Action World Model for Au-
+ []
+
 LaTeX Font Info:    Trying to load font information for U+msa on input line 54.
 
 (umsa.fd
@@ -392,4 +397,4 @@ Package rerunfilecheck Info: File `iclr2026_conference.out' has not changed.
 
 ### simple group (level 1) entered at line 257 ({)
 ### bottom level
-Output written on iclr2026_conference.xdv (7 pages, 127756 bytes).
+Output written on iclr2026_conference.xdv (7 pages, 127804 bytes).

@@ -155,4 +155,4 @@ data:
   workers_per_gpu: 8
 
 
-#torchpack dist-run -np 1 python tools/test.py configs/nuscenes/seg/diffuser.yaml pretrained/DifFUSER-seg.pth --eval map
+#torchpack dist-run -np 1 python train_eval/test.py configs/nuscenes/seg/diffuser.yaml pretrained/DifFUSER-seg.pth --eval map

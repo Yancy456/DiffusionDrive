@@ -1,9 +1,8 @@
 import argparse
-import copy
 import os
 import random
 import time
-from datetime import datetime
+
 import numpy as np
 import torch
 from mmcv import Config
@@ -23,15 +22,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("config", metavar="FILE", help="config file")
     parser.add_argument("--run-dir", metavar="DIR", help="run directory")
-    # use wandb or not, default is True
-    parser.add_argument("--nowandb", action="store_true", help="use wandb or not")
     parser.add_argument(
         "--no-validate",
         action="store_true",
         help="skip validation loss during training; only log train loss",
     )
-    # resume_id
-    parser.add_argument("--resume", type=str, help="resume wandb logging")
     args, opts = parser.parse_known_args()
 
     configs.load(args.config, recursive=True)
@@ -81,33 +76,6 @@ def main():
             cfg["sync_bn"] = dict(exclude=[])
         model = convert_sync_batchnorm(model, exclude=cfg["sync_bn"]["exclude"])
 
-    if dist.is_master() and not args.nowandb:
-        import wandb
-        # get the name
-        group_name = cfg.run_dir.split("/")[-1]
-        # run_name = group_name + datetime.now().strftime("-%d/%m_%H:%M")
-        save_dir = f'../runs/{group_name}'
-        os.makedirs(save_dir, exist_ok=True)
-
-        wandb.init(
-            project="diffuser",
-            entity="ldtho-97",
-            config=cfg._cfg_dict,
-            sync_tensorboard=True,
-            dir = save_dir,
-            name=group_name,
-            resume="must" if args.resume else None,
-            id=args.resume if args.resume else None,
-        )
-        # log the transfusion.py file
-        # wandb.save("../mmdet3d/models/fusers/diffuser.py")
-
-
-        # wandb.watch(model, optimizer,
-        #             log="all", log_freq=100,log_graph=True)
-
-
-
     logger.info(f"Model:\n{model}")
     train_model(
         model,
@@ -116,8 +84,8 @@ def main():
         distributed=True,
         validate=not args.no_validate,
         timestamp=timestamp,
-        dist = dist,
-        args = args
+        dist=dist,
+        args=args,
     )
 
 

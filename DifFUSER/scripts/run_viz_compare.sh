@@ -12,5 +12,5 @@ export NUMBA_DISABLE_JIT="1"
 SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${SCRIPT_ROOT}"
 
-torchpack dist-run -np 1 python tools/viz_compare.py \
+torchpack dist-run -np 1 python train_eval/viz_compare.py \
   --config "${SCRIPT_ROOT}/configs/run/viz_compare.yaml"

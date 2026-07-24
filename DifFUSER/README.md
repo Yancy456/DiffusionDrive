@@ -73,11 +73,11 @@ bash tools/scripts/download_pretrained.sh
 For **BEV Segmentation**, you will be able to run:
 
 ```bash
-torchpack dist-run -np [number of gpus] python tools/test.py [config file path] pretrained/[checkpoint name].pth --eval [evaluation type]
+torchpack dist-run -np [number of gpus] python train_eval/test.py [config file path] pretrained/[checkpoint name].pth --eval [evaluation type]
 
 # Example
 
-torchpack dist-run -np 8 python tools/test.py configs/nuscenes/seg/diffuser.yaml pretrained/DifFUSER-seg.pth --eval map
+torchpack dist-run -np 8 python train_eval/test.py configs/nuscenes/seg/diffuser.yaml pretrained/DifFUSER-seg.pth --eval map
 ```
 
 #### Sample results

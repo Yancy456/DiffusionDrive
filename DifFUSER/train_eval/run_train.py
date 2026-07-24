@@ -103,7 +103,6 @@ def main() -> None:
     cuda_visible_devices = run_cfg["cuda_visible_devices"]
     num_gpus = infer_num_gpus(cuda_visible_devices)
     run_dir = run_cfg["run_dir"]
-    nowandb = run_cfg["nowandb"]
 
     env = os.environ.copy()
     env["CUDA_VISIBLE_DEVICES"] = cuda_visible_devices
@@ -114,13 +113,11 @@ def main() -> None:
         "-np",
         str(num_gpus),
         "python",
-        "tools/train.py",
+        "train_eval/train.py",
         str(train_config_path.relative_to(script_root)),
         "--run-dir",
         run_dir,
     ]
-    if nowandb:
-        train_cmd.append("--nowandb")
     if not run_cfg["validate_during_train"]:
         train_cmd.append("--no-validate")
 

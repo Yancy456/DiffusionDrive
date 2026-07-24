@@ -66,3 +66,4 @@ DifFUSER/viz
 DifFUSER/runs
 latex_paper/bin/tectonic
 navsim.egg-info/
+*.pdf
