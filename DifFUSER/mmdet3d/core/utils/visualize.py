@@ -48,6 +48,9 @@ MAP_PALETTE = {
     "road_divider": (202, 178, 214), # Light Lavender
     "lane_divider": (106, 61, 154), # Dark Purple
     "divider": (106, 61, 154), # Dark Purple
+    "vehicle": (255, 158, 0), # Orange
+    "pedestrian": (255, 0, 0), # Red
+    "ego": (0, 128, 255), # Blue
 }
 
 

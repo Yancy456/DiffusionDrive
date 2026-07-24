@@ -35,14 +35,11 @@ object_classes:
 
 map_classes:
   - drivable_area
-  # - drivable_area*
   - ped_crossing
-  - walkway
-  - stop_line
-  - carpark_area
-  # - road_divider
-  # - lane_divider
   - divider
+  - vehicle
+  - pedestrian
+  - ego
 
 input_modality:
   use_lidar: true
@@ -96,6 +93,18 @@ train_pipeline:
     xbound: [-50.0, 50.0, 0.5]
     ybound: [-50.0, 50.0, 0.5]
     classes: ${map_classes}
+    object_classes: ${object_classes}
+    vehicle_classes:
+      - car
+      - truck
+      - construction_vehicle
+      - bus
+      - trailer
+      - motorcycle
+      - bicycle
+    pedestrian_classes:
+      - pedestrian
+    ego_size: [4.084, 1.85]
   -
     type: RandomFlip3D
   -
@@ -190,6 +199,18 @@ test_pipeline:
     xbound: [-50.0, 50.0, 0.5]
     ybound: [-50.0, 50.0, 0.5]
     classes: ${map_classes}
+    object_classes: ${object_classes}
+    vehicle_classes:
+      - car
+      - truck
+      - construction_vehicle
+      - bus
+      - trailer
+      - motorcycle
+      - bicycle
+    pedestrian_classes:
+      - pedestrian
+    ego_size: [4.084, 1.85]
   -
     type: PointsRangeFilter
     point_cloud_range: ${point_cloud_range}

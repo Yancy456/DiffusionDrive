@@ -1,6 +1,7 @@
 import os
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
+import cv2
 import mmcv
 import numpy as np
 from nuscenes.map_expansion.map_api import NuScenesMap
@@ -13,6 +14,29 @@ from mmdet.datasets.builder import PIPELINES
 from mmdet.datasets.pipelines import LoadAnnotations
 
 from .loading_utils import load_augmented_point_cloud, reduce_LiDAR_beams
+
+
+def _patch_nuscenes_map_shapely2() -> None:
+    """Shapely 2.x: MultiLineString is not directly iterable in nuScenes map_api."""
+    from nuscenes.map_expansion.map_api import NuScenesMapExplorer
+
+    if getattr(NuScenesMapExplorer, "_shapely2_patched", False):
+        return
+
+    @staticmethod
+    def mask_for_lines(lines, mask):
+        if lines.geom_type == "MultiLineString":
+            line_parts = lines.geoms
+        else:
+            line_parts = [lines]
+        for line in line_parts:
+            coords = np.asarray(list(line.coords), np.int32)
+            coords = coords.reshape((-1, 2))
+            cv2.polylines(mask, [coords], False, 1, 2)
+        return mask
+
+    NuScenesMapExplorer.mask_for_lines = mask_for_lines
+    NuScenesMapExplorer._shapely2_patched = True
 
 
 @PIPELINES.register_module()
@@ -237,25 +261,111 @@ class LoadPointsFromMultiSweeps:
 
 @PIPELINES.register_module()
 class LoadBEVSegmentation:
+    _MAP_LAYER_MAPPINGS = {
+        "drivable_area*": ["road_segment", "lane"],
+        "divider": ["road_divider", "lane_divider"],
+    }
+
     def __init__(
         self,
         dataset_root: str,
         xbound: Tuple[float, float, float],
         ybound: Tuple[float, float, float],
         classes: Tuple[str, ...],
+        object_classes: Sequence[str],
+        vehicle_classes: Sequence[str],
+        pedestrian_classes: Sequence[str],
+        ego_size: Tuple[float, float],
     ) -> None:
         super().__init__()
         patch_h = ybound[1] - ybound[0]
         patch_w = xbound[1] - xbound[0]
         canvas_h = int(patch_h / ybound[2])
         canvas_w = int(patch_w / xbound[2])
+        self.xbound = xbound
+        self.ybound = ybound
         self.patch_size = (patch_h, patch_w)
         self.canvas_size = (canvas_h, canvas_w)
         self.classes = classes
+        self.object_classes = list(object_classes)
+        self.vehicle_classes = set(vehicle_classes)
+        self.pedestrian_classes = set(pedestrian_classes)
+        self.ego_length, self.ego_width = ego_size
 
+        self.class_to_index = {name: index for index, name in enumerate(self.classes)}
+        self.agent_classes = {"vehicle", "pedestrian", "ego"}
+
+        _patch_nuscenes_map_shapely2()
         self.maps = {}
         for location in LOCATIONS:
             self.maps[location] = NuScenesMap(dataset_root, location)
+
+    def _is_map_class(self, name: str) -> bool:
+        return name not in self.agent_classes
+
+    def _map_layer_names(self, name: str) -> List[str]:
+        if name in self._MAP_LAYER_MAPPINGS:
+            return self._MAP_LAYER_MAPPINGS[name]
+        return [name]
+
+    def _metric_to_pixel(self, points_xy: np.ndarray) -> np.ndarray:
+        rows = (points_xy[:, 0] - self.xbound[0]) / self.xbound[2]
+        cols = (points_xy[:, 1] - self.ybound[0]) / self.ybound[2]
+        pixels = np.stack([cols, rows], axis=-1)
+        pixels = np.rint(pixels).astype(np.int32)
+        pixels[:, 0] = np.clip(pixels[:, 0], 0, self.canvas_size[1] - 1)
+        pixels[:, 1] = np.clip(pixels[:, 1], 0, self.canvas_size[0] - 1)
+        return pixels
+
+    def _fill_polygon(self, mask: np.ndarray, points_xy: np.ndarray) -> None:
+        if points_xy.shape[0] < 3:
+            return
+        pixels = self._metric_to_pixel(points_xy)
+        cv2.fillPoly(mask, [pixels], 1)
+
+    def _rasterize_agents(self, data: Dict[str, Any], labels: np.ndarray) -> None:
+        vehicle_index = self.class_to_index["vehicle"]
+        pedestrian_index = self.class_to_index["pedestrian"]
+
+        gt_bboxes_3d = data["gt_bboxes_3d"]
+        gt_labels_3d = data["gt_labels_3d"]
+        if len(gt_bboxes_3d) > 0:
+            corners = gt_bboxes_3d.corners.detach().cpu().numpy()
+            for box_index in range(corners.shape[0]):
+                label_id = int(gt_labels_3d[box_index])
+                if label_id < 0 or label_id >= len(self.object_classes):
+                    continue
+                class_name = self.object_classes[label_id]
+                if class_name in self.vehicle_classes:
+                    channel = vehicle_index
+                elif class_name in self.pedestrian_classes:
+                    channel = pedestrian_index
+                else:
+                    continue
+                polygon = corners[box_index, [0, 3, 7, 4], :2]
+                self._fill_polygon(labels[channel], polygon)
+
+        ego_index = self.class_to_index["ego"]
+        half_length = self.ego_length * 0.5
+        half_width = self.ego_width * 0.5
+        ego_corners = np.array(
+            [
+                [half_length, half_width],
+                [half_length, -half_width],
+                [-half_length, -half_width],
+                [-half_length, half_width],
+            ],
+            dtype=np.float32,
+        )
+        ego2lidar = np.linalg.inv(data["lidar2ego"])
+        lidar_aug = data["lidar_aug_matrix"]
+        ego_corners_h = np.concatenate(
+            [ego_corners, np.zeros((4, 1), dtype=np.float32), np.ones((4, 1), dtype=np.float32)],
+            axis=1,
+        )
+        lidar_corners_h = (ego2lidar @ ego_corners_h.T).T
+        aug_corners_h = (lidar_aug @ lidar_corners_h.T).T
+        self._fill_polygon(labels[ego_index], aug_corners_h[:, :2])
 
     def __call__(self, data: Dict[str, Any]) -> Dict[str, Any]:
         lidar2point = data["lidar_aug_matrix"]
@@ -272,14 +382,10 @@ class LoadBEVSegmentation:
         yaw = np.arctan2(v[1], v[0])
         patch_angle = yaw / np.pi * 180
 
+        map_class_names = [name for name in self.classes if self._is_map_class(name)]
         mappings = {}
-        for name in self.classes:
-            if name == "drivable_area*":
-                mappings[name] = ["road_segment", "lane"]
-            elif name == "divider":
-                mappings[name] = ["road_divider", "lane_divider"]
-            else:
-                mappings[name] = [name]
+        for name in map_class_names:
+            mappings[name] = self._map_layer_names(name)
 
         layer_names = []
         for name in mappings:
@@ -293,16 +399,19 @@ class LoadBEVSegmentation:
             layer_names=layer_names,
             canvas_size=self.canvas_size,
         )
-        # masks = masks[:, ::-1, :].copy()
         masks = masks.transpose(0, 2, 1)
         masks = masks.astype(bool)
 
         num_classes = len(self.classes)
-        labels = np.zeros((num_classes, *self.canvas_size))
+        labels = np.zeros((num_classes, *self.canvas_size), dtype=np.float32)
         for k, name in enumerate(self.classes):
+            if not self._is_map_class(name):
+                continue
             for layer_name in mappings[name]:
                 index = layer_names.index(layer_name)
                 labels[k, masks[index]] = 1
+
+        self._rasterize_agents(data, labels)
 
         data["gt_masks_bev"] = labels
         return data

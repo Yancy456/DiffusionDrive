@@ -89,8 +89,13 @@ class Base3DFusionModel(BaseModule, metaclass=ABCMeta):
         during val epochs. Note that the evaluation after training epochs is
         not implemented with this method, but an evaluation hook.
         """
-        losses = self(**data)
-        loss, log_vars = self._parse_losses(losses)
+        was_training = self.training
+        self.train()
+        try:
+            losses = self(**data)
+            loss, log_vars = self._parse_losses(losses)
+        finally:
+            self.train(was_training)
 
         outputs = dict(loss=loss, log_vars=log_vars, num_samples=len(data["metas"]))
 

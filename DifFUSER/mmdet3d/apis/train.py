@@ -13,9 +13,9 @@ from mmcv.runner import (
     build_runner,
 )
 from mmdet3d.runner import CustomEpochBasedRunner
+from mmdet3d.runner.val_loss_hook import DistValLossHook
 
 from mmdet3d.utils import get_root_logger
-from mmdet.core import DistEvalHook
 from mmdet.datasets import build_dataloader, build_dataset, replace_ImageToTensor
 
 
@@ -107,14 +107,12 @@ def train_model(
     if isinstance(runner, EpochBasedRunner):
         runner.register_hook(DistSamplerSeedHook())
 
-    # register eval hooks
+    # register validation loss hook (no IoU evaluation)
     if validate:
-        # Support batch_size > 1 in validation
         val_samples_per_gpu = cfg.data.val.pop("samples_per_gpu", 1)
         if val_samples_per_gpu > 1:
-            # Replace 'ImageToTensor' to 'DefaultFormatBundle'
             cfg.data.val.pipeline = replace_ImageToTensor(cfg.data.val.pipeline)
-        val_dataset = build_dataset(cfg.data.val, dict(test_mode=True))
+        val_dataset = build_dataset(cfg.data.val, dict(test_mode=False))
         val_dataloader = build_dataloader(
             val_dataset,
             samples_per_gpu=val_samples_per_gpu,
@@ -123,9 +121,18 @@ def train_model(
             shuffle=False,
         )
         eval_cfg = cfg.get("evaluation", {})
+        eval_cfg = eval_cfg.copy()
         eval_cfg["by_epoch"] = cfg.runner["type"] != "IterBasedRunner"
-        eval_hook = DistEvalHook
-        runner.register_hook(eval_hook(val_dataloader, **eval_cfg))
+        eval_cfg.pop("pipeline", None)
+        val_loss_kwargs = {
+            key: eval_cfg[key]
+            for key in ("interval", "by_epoch", "start")
+            if key in eval_cfg
+        }
+        runner.register_hook(
+            DistValLossHook(val_dataloader, **val_loss_kwargs),
+            priority="NORMAL",
+        )
 
     if cfg.resume_from:
         runner.resume(cfg.resume_from)

@@ -63,5 +63,6 @@ Thumbs.db
 
 # Project-specific
 DifFUSER/viz
+DifFUSER/runs
 latex_paper/bin/tectonic
 navsim.egg-info/

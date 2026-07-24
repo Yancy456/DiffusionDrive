@@ -4,6 +4,38 @@ from .builder import DATASETS
 
 
 @DATASETS.register_module()
+class MaxSamplesDataset:
+    """Use at most ``max_samples`` items from a wrapped dataset."""
+
+    def __init__(self, dataset, max_samples: int) -> None:
+        self.dataset = dataset
+        self.max_samples = max_samples
+        self.CLASSES = dataset.CLASSES
+        if len(dataset) <= max_samples:
+            self.sample_indices = list(range(len(dataset)))
+        else:
+            rng = np.random.default_rng(1610)
+            self.sample_indices = rng.choice(
+                len(dataset), max_samples, replace=False
+            ).tolist()
+        if hasattr(dataset, "flag"):
+            self.flag = np.array(
+                [dataset.flag[ind] for ind in self.sample_indices], dtype=np.int32
+            )
+
+    def set_epoch(self, epoch):
+        if hasattr(self.dataset, "set_epoch"):
+            self.dataset.set_epoch(epoch)
+
+    def __getitem__(self, idx):
+        ori_idx = self.sample_indices[idx]
+        return self.dataset[ori_idx]
+
+    def __len__(self):
+        return len(self.sample_indices)
+
+
+@DATASETS.register_module()
 class CBGSDataset:
     """A wrapper of class sampled dataset with ann_file path. Implementation of
     paper `Class-balanced Grouping and Sampling for Point Cloud 3D Object

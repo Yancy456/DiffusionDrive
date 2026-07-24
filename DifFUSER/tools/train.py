@@ -25,6 +25,11 @@ def main():
     parser.add_argument("--run-dir", metavar="DIR", help="run directory")
     # use wandb or not, default is True
     parser.add_argument("--nowandb", action="store_true", help="use wandb or not")
+    parser.add_argument(
+        "--no-validate",
+        action="store_true",
+        help="skip validation loss during training; only log train loss",
+    )
     # resume_id
     parser.add_argument("--resume", type=str, help="resume wandb logging")
     args, opts = parser.parse_known_args()
@@ -109,7 +114,7 @@ def main():
         datasets,
         cfg,
         distributed=True,
-        validate=True,
+        validate=not args.no_validate,
         timestamp=timestamp,
         dist = dist,
         args = args

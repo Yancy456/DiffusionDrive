@@ -18,7 +18,7 @@ OBJECTSAMPLERS = Registry("Object sampler")
 
 
 def build_dataset(cfg, default_args=None):
-    from mmdet3d.datasets.dataset_wrappers import CBGSDataset
+    from mmdet3d.datasets.dataset_wrappers import CBGSDataset, MaxSamplesDataset
     from mmdet.datasets.dataset_wrappers import ClassBalancedDataset, ConcatDataset, RepeatDataset
 
     if isinstance(cfg, (list, tuple)):
@@ -36,6 +36,10 @@ def build_dataset(cfg, default_args=None):
         )
     elif cfg["type"] == "CBGSDataset":
         dataset = CBGSDataset(build_dataset(cfg["dataset"], default_args))
+    elif cfg["type"] == "MaxSamplesDataset":
+        dataset = MaxSamplesDataset(
+            build_dataset(cfg["dataset"], default_args), cfg["max_samples"]
+        )
     elif isinstance(cfg.get("ann_file"), (list, tuple)):
         dataset = _concat_dataset(cfg, default_args)
     else:

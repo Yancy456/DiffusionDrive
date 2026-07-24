@@ -1,0 +1,25 @@
+# DifFUSER BEV agents training (vehicle / pedestrian / ego)
+model_config: configs/nuscenes/seg/diffuser.yaml
+run_dir: runs/bev_agents_30k_b16
+
+# GPU：手动指定物理卡号，卡数由逗号分隔数量自动推断
+cuda_visible_devices: "2,3"
+# eval 单卡；不填则使用 cuda_visible_devices 的第一张
+eval_cuda_visible_devices: null
+
+max_train_samples: 30000
+samples_per_gpu: 4
+workers_per_gpu: 16
+val_load_interval: 10
+max_epochs: 6
+validate_during_train: true
+auto_resume: true
+load_from: null
+resume_from: null
+nowandb: true
+
+# post-train eval / viz (used by run_eval_bev_agents.py)
+eval_split: val
+eval_out_dir: viz/bev_agents_eval
+eval_max_samples: 8
+eval_map_score: 0.5
