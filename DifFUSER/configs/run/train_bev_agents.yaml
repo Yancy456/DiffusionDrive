@@ -19,6 +19,8 @@ resume_from: null
 nowandb: true
 
 # post-train eval / viz (used by run_eval_bev_agents.py)
+# spconv 与 fork 的 DataLoader worker 不兼容，评测/可视化请保持 0
+eval_workers_per_gpu: 0
 eval_split: val
 eval_out_dir: viz/bev_agents_eval
 eval_max_samples: 8

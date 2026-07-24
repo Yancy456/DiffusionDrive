@@ -54,6 +54,8 @@ def main() -> None:
     env = os.environ.copy()
     env["CUDA_VISIBLE_DEVICES"] = resolve_eval_gpu(run_cfg)
 
+    eval_workers = run_cfg["eval_workers_per_gpu"]
+    eval_max_samples = run_cfg["eval_max_samples"]
     test_cmd = [
         "torchpack",
         "dist-run",
@@ -65,6 +67,10 @@ def main() -> None:
         str(checkpoint.relative_to(script_root)),
         "--eval",
         "map",
+        "--max-samples",
+        str(eval_max_samples),
+        "--cfg-options",
+        f"data.workers_per_gpu={eval_workers}",
     ]
     print("Evaluating:", " ".join(test_cmd), file=sys.stderr)
     subprocess.run(test_cmd, cwd=str(script_root), env=env, check=True)
@@ -76,7 +82,7 @@ def main() -> None:
         "out_dir": run_cfg["eval_out_dir"],
         "max_samples": run_cfg["eval_max_samples"],
         "map_score": run_cfg["eval_map_score"],
-        "workers_per_gpu": 0,
+        "workers_per_gpu": run_cfg["eval_workers_per_gpu"],
         "seed": 0,
         "sample_stride": 200,
         "camera_thumb_h": 180,
@@ -100,14 +106,6 @@ def main() -> None:
     ]
     print("Visualizing:", " ".join(viz_cmd), file=sys.stderr)
     subprocess.run(viz_cmd, cwd=str(script_root), env=env, check=True)
-
-    plot_cmd = [
-        "python",
-        "tools/plot_train_log.py",
-        "--config",
-        str(run_cfg_path.relative_to(script_root)),
-    ]
-    subprocess.run(plot_cmd, cwd=str(script_root), check=True)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,9 @@
 # DifFUSER 推理对比可视化（相机 + LiDAR + 双模态 BEV + GT/Pred map）
+# model_config 必须是含 data/model 的 MMDet 配置，不能填 configs/run/train_*.yaml
 model_config: configs/nuscenes/seg/diffuser.yaml
-checkpoint: pretrained/DifFUSER-seg.pth
+checkpoint: runs/bev_agents_30k_b16/epoch_6.pth
 split: val
-out_dir: viz/compare_full
+out_dir: viz/bev_agents_eval
 max_samples: 8
 map_score: 0.5
 workers_per_gpu: 0

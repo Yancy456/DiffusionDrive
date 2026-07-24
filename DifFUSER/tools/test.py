@@ -17,6 +17,7 @@ from mmdet3d.models import build_model
 from mmdet.apis import multi_gpu_test, set_random_seed
 from mmdet.datasets import replace_ImageToTensor
 from mmdet3d.utils import recursive_eval
+from torch.utils.data import Subset
 
 
 def parse_args():
@@ -95,6 +96,12 @@ def parse_args():
         help="job launcher",
     )
     parser.add_argument("--notes", type=str, default="", help="additional notes")
+    parser.add_argument(
+        "--max-samples",
+        type=int,
+        default=None,
+        help="If set, only run inference on the first N test/val samples.",
+    )
     parser.add_argument("--local_rank", type=int, default=0)
     args = parser.parse_args()
     if "LOCAL_RANK" not in os.environ:
@@ -116,7 +123,6 @@ def main():
     args = parse_args()
     dist.init()
 
-    torch.backends.cudnn.benchmark = True
     torch.cuda.set_device(dist.local_rank())
 
     assert args.out or args.eval or args.format_only or args.show or args.show_dir, (
@@ -137,9 +143,9 @@ def main():
 
     if args.cfg_options is not None:
         cfg.merge_from_dict(args.cfg_options)
-    # set cudnn_benchmark
-    if cfg.get("cudnn_benchmark", False):
-        torch.backends.cudnn.benchmark = True
+    torch.backends.cudnn.benchmark = cfg.get("cudnn_benchmark", False)
+    # spconv + forked DataLoader workers after CUDA init can yield empty voxels (N=0).
+    cfg.data.workers_per_gpu = 0
 
     cfg.model.pretrained = None
     # in case the test dataset is concatenated
@@ -160,15 +166,21 @@ def main():
             for ds_cfg in cfg.data.test:
                 ds_cfg.pipeline = replace_ImageToTensor(ds_cfg.pipeline)
 
-    # init distributed env first, since logger depends on the dist info.
-    distributed = True
+    rank, world_size = get_dist_info()
+    distributed = world_size > 1
 
     # set random seeds
     if args.seed is not None:
         set_random_seed(args.seed, deterministic=args.deterministic)
 
     # build the dataloader
-    dataset = build_dataset(cfg.data.test)
+    base_dataset = build_dataset(cfg.data.test)
+    if args.max_samples is not None:
+        n = min(int(args.max_samples), len(base_dataset))
+        dataset = Subset(base_dataset, list(range(n)))
+        print(f"Limiting test to first {n} samples (--max-samples).", flush=True)
+    else:
+        dataset = base_dataset
     data_loader = build_dataloader(
         dataset,
         samples_per_gpu=samples_per_gpu,
@@ -191,10 +203,10 @@ def main():
     if "CLASSES" in checkpoint.get("meta", {}):
         model.CLASSES = checkpoint["meta"]["CLASSES"]
     else:
-        model.CLASSES = dataset.CLASSES
+        model.CLASSES = base_dataset.CLASSES
 
     if not distributed:
-        model = MMDataParallel(model, device_ids=[0])
+        model = MMDataParallel(model.cuda(), device_ids=[0])
         outputs = single_gpu_test(model, data_loader)
     else:
         model = MMDistributedDataParallel(
@@ -211,7 +223,7 @@ def main():
             mmcv.dump(outputs, args.out)
         kwargs = {} if args.eval_options is None else args.eval_options
         if args.format_only:
-            dataset.format_results(outputs, **kwargs)
+            base_dataset.format_results(outputs, **kwargs)
         if args.eval:
             eval_kwargs = cfg.get("evaluation", {}).copy()
             # hard-code way to remove EvalHook args
@@ -225,7 +237,7 @@ def main():
             ]:
                 eval_kwargs.pop(key, None)
             eval_kwargs.update(dict(metric=args.eval, **kwargs))
-            metrics = dataset.evaluate(outputs, **eval_kwargs)
+            metrics = base_dataset.evaluate(outputs, **eval_kwargs)
             # save metrics to the same directory as checkpoint, save as text file.
             result_dir = os.path.dirname(args.checkpoint)
             # Print the metrics

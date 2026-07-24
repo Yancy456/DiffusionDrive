@@ -284,6 +284,11 @@ def main():
 
     configs.load(model_config, recursive=True)
     cfg = Config(recursive_eval(configs), filename=model_config)
+    if not hasattr(cfg, "data"):
+        raise ValueError(
+            f"model_config must be an MMDet config with data/model "
+            f"(e.g. configs/nuscenes/seg/diffuser.yaml), got: {model_config}"
+        )
 
     torch.backends.cudnn.benchmark = cfg.cudnn_benchmark
     torch.cuda.set_device(dist.local_rank())
