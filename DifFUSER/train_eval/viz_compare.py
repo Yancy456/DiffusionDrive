@@ -2,7 +2,6 @@
 """DifFUSER inference viz: cameras + lidar input, GT map, Pred map."""
 
 import argparse
-import copy
 import io
 import os
 from pathlib import Path
@@ -15,39 +14,17 @@ import matplotlib.pyplot as plt
 import mmcv
 import numpy as np
 import torch
-import yaml
-from mmcv import Config
 from mmcv.parallel import MMDistributedDataParallel
 from mmcv.runner import load_checkpoint, wrap_fp16_model
 from torch.utils.data import Subset
 from torchpack import distributed as dist
-from torchpack.utils.config import configs
 from tqdm import tqdm
 
+from config_loader import load_mmcv_config, load_yaml
 from mmdet3d.core import LiDARInstance3DBoxes
 from mmdet3d.core.utils.visualize import MAP_PALETTE, OBJECT_PALETTE
 from mmdet3d.datasets import build_dataloader, build_dataset
 from mmdet3d.models import build_model
-
-
-def recursive_eval(obj, globals=None):
-    if globals is None:
-        globals = copy.deepcopy(obj)
-    if isinstance(obj, dict):
-        for key in obj:
-            obj[key] = recursive_eval(obj[key], globals)
-    elif isinstance(obj, list):
-        for k, val in enumerate(obj):
-            obj[k] = recursive_eval(val, globals)
-    elif isinstance(obj, str) and obj.startswith("${") and obj.endswith("}"):
-        obj = eval(obj[2:-1], globals)
-        obj = recursive_eval(obj, globals)
-    return obj
-
-
-def load_run_config(path):
-    with open(path, "r") as f:
-        return yaml.safe_load(f)
 
 
 def put_title(image, title, bar_h=32):
@@ -268,7 +245,7 @@ def main():
     parser.add_argument("--config", required=True)
     args = parser.parse_args()
 
-    run_cfg = load_run_config(args.config)
+    run_cfg = load_yaml(args.config)
     model_config = run_cfg["model_config"]
     checkpoint = run_cfg["checkpoint"]
     split = run_cfg["split"]
@@ -282,8 +259,7 @@ def main():
     draw_gt_boxes = bool(run_cfg["draw_gt_boxes"])
     viz_modality_bev = bool(run_cfg["viz_modality_bev"])
 
-    configs.load(model_config, recursive=True)
-    cfg = Config(recursive_eval(configs), filename=model_config)
+    cfg = load_mmcv_config(model_config)
     if not hasattr(cfg, "data"):
         raise ValueError(
             f"model_config must be an MMDet config with data/model "

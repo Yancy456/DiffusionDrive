@@ -12,10 +12,7 @@ from pathlib import Path
 
 import yaml
 
-
-def load_run_config(path: str) -> dict:
-    with open(path, "r") as file:
-        return yaml.safe_load(file)
+from config_loader import load_yaml
 
 
 def latest_checkpoint(run_dir: Path) -> Path:
@@ -46,7 +43,7 @@ def main() -> None:
     run_cfg_path = Path(args.config)
     if not run_cfg_path.is_absolute():
         run_cfg_path = script_root / run_cfg_path
-    run_cfg = load_run_config(str(run_cfg_path))
+    run_cfg = load_yaml(str(run_cfg_path))
 
     run_dir = script_root / run_cfg["run_dir"]
     checkpoint = latest_checkpoint(run_dir)

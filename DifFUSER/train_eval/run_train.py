@@ -10,16 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
-from mmcv import Config
-from torchpack.utils.config import configs
-
-from mmdet3d.utils import recursive_eval
-
-
-def load_run_config(path: str) -> dict:
-    with open(path, "r") as file:
-        return yaml.safe_load(file)
+from config_loader import load_mmcv_config, load_yaml
 
 
 def infer_num_gpus(cuda_visible_devices: str) -> int:
@@ -37,45 +28,45 @@ def infer_num_gpus(cuda_visible_devices: str) -> int:
 
 def build_train_config(script_root: Path, run_cfg: dict) -> Path:
     model_config = run_cfg["model_config"]
-    configs.load(str(script_root / model_config), recursive=True)
+    cfg = load_mmcv_config(str(script_root / model_config))
 
     num_gpus = infer_num_gpus(run_cfg["cuda_visible_devices"])
     samples_per_gpu = run_cfg["samples_per_gpu"]
     total_batch = num_gpus * samples_per_gpu
     optimizer_lr = 1.0e-4 * total_batch / 32.0
 
-    old_train = copy.deepcopy(configs["data"]["train"])
-    configs["data"]["train"] = {
+    old_train = copy.deepcopy(cfg.data.train)
+    cfg.data.train = {
         "type": "MaxSamplesDataset",
         "max_samples": run_cfg["max_train_samples"],
         "dataset": old_train,
     }
-    configs["data"]["samples_per_gpu"] = samples_per_gpu
-    configs["data"]["workers_per_gpu"] = run_cfg["workers_per_gpu"]
-    configs["data"]["val"]["load_interval"] = run_cfg["val_load_interval"]
-    configs["data"]["test"]["load_interval"] = run_cfg["val_load_interval"]
+    cfg.data.samples_per_gpu = samples_per_gpu
+    cfg.data.workers_per_gpu = run_cfg["workers_per_gpu"]
+    cfg.data.val.load_interval = run_cfg["val_load_interval"]
+    cfg.data.test.load_interval = run_cfg["val_load_interval"]
 
     max_epochs = run_cfg["max_epochs"]
-    configs["max_epochs"] = max_epochs
-    configs["runner"]["max_epochs"] = max_epochs
-    configs["optimizer"]["lr"] = optimizer_lr
+    cfg.max_epochs = max_epochs
+    cfg.runner.max_epochs = max_epochs
+    cfg.optimizer.lr = optimizer_lr
 
     if run_cfg["load_from"] is not None:
-        configs["load_from"] = run_cfg["load_from"]
+        cfg.load_from = run_cfg["load_from"]
     if run_cfg["resume_from"] is not None:
-        configs["resume_from"] = run_cfg["resume_from"]
+        cfg.resume_from = run_cfg["resume_from"]
     elif run_cfg["auto_resume"]:
         run_dir = script_root / run_cfg["run_dir"]
         checkpoints = sorted(run_dir.glob("epoch_*.pth"))
         if checkpoints:
             latest = checkpoints[-1].relative_to(script_root)
-            configs["resume_from"] = str(latest)
+            cfg.resume_from = str(latest)
             print(f"Auto-resume from {latest}", file=sys.stderr)
 
     if not run_cfg["validate_during_train"]:
-        configs.pop("evaluation", None)
+        if "evaluation" in cfg:
+            del cfg["evaluation"]
 
-    cfg = Config(recursive_eval(configs), filename=str(script_root / model_config))
     run_dir = script_root / run_cfg["run_dir"]
     run_dir.mkdir(parents=True, exist_ok=True)
     train_config_path = run_dir / "train_launch.yaml"
@@ -96,7 +87,7 @@ def main() -> None:
     run_cfg_path = Path(args.config)
     if not run_cfg_path.is_absolute():
         run_cfg_path = script_root / run_cfg_path
-    run_cfg = load_run_config(str(run_cfg_path))
+    run_cfg = load_yaml(str(run_cfg_path))
 
     train_config_path = build_train_config(script_root, run_cfg)
 

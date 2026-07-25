@@ -1,38 +1,19 @@
 import argparse
-import copy
 import os
 
 import mmcv
 import numpy as np
 import torch
-from mmcv import Config
 from mmcv.parallel import MMDistributedDataParallel
 from mmcv.runner import load_checkpoint
 from torchpack import distributed as dist
-from torchpack.utils.config import configs
 from tqdm import tqdm
 
+from config_loader import load_mmcv_config
 from mmdet3d.core import LiDARInstance3DBoxes
 from mmdet3d.core.utils import visualize_camera, visualize_lidar, visualize_map
 from mmdet3d.datasets import build_dataloader, build_dataset
 from mmdet3d.models import build_model
-
-
-def recursive_eval(obj, globals=None):
-    if globals is None:
-        globals = copy.deepcopy(obj)
-
-    if isinstance(obj, dict):
-        for key in obj:
-            obj[key] = recursive_eval(obj[key], globals)
-    elif isinstance(obj, list):
-        for k, val in enumerate(obj):
-            obj[k] = recursive_eval(val, globals)
-    elif isinstance(obj, str) and obj.startswith("${") and obj.endswith("}"):
-        obj = eval(obj[2:-1], globals)
-        obj = recursive_eval(obj, globals)
-
-    return obj
 
 
 def main() -> None:
@@ -50,10 +31,7 @@ def main() -> None:
     parser.add_argument("--viz_intermediate", action="store_true")
     args, opts = parser.parse_known_args()
 
-    configs.load(args.config, recursive=True)
-    configs.update(opts)
-
-    cfg = Config(recursive_eval(configs), filename=args.config)
+    cfg = load_mmcv_config(args.config, opts)
     if cfg.model.fuser.type == "Diffuser":
         cfg.model.fuser.return_intermediate = args.viz_intermediate
 

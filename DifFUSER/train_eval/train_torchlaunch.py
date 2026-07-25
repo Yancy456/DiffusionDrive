@@ -5,13 +5,13 @@ import time
 
 import numpy as np
 import torch
-from mmcv import Config
 from torchpack.environ import auto_set_run_dir, set_run_dir
-from torchpack.utils.config import configs
+
+from config_loader import load_mmcv_config
 from mmdet3d.apis import train_model
 from mmdet3d.datasets import build_dataset
 from mmdet3d.models import build_model
-from mmdet3d.utils import get_root_logger, recursive_eval
+from mmdet3d.utils import get_root_logger
 
 
 def setup(rank, world_size):
@@ -36,11 +36,8 @@ def main():
     setup(args.local_rank, world_size)
 
     print("Loading configuration.")
-    configs.load(args.config, recursive=True)
-    configs.update(opts)
+    cfg = load_mmcv_config(args.config, opts)
     print("####configs####")
-
-    cfg = Config(recursive_eval(configs), filename=args.config)
 
     torch.backends.cudnn.benchmark = cfg.cudnn_benchmark
     torch.cuda.set_device(args.local_rank)

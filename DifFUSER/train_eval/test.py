@@ -5,18 +5,17 @@ import warnings
 
 import mmcv
 import torch
-from torchpack.utils.config import configs
 from torchpack import distributed as dist
-from mmcv import Config, DictAction
+from mmcv import DictAction
 from mmcv.cnn import fuse_conv_bn
 from mmcv.parallel import MMDataParallel, MMDistributedDataParallel
 from mmcv.runner import get_dist_info, init_dist, load_checkpoint, wrap_fp16_model
+from config_loader import load_mmcv_config
 from mmdet3d.apis import single_gpu_test
 from mmdet3d.datasets import build_dataloader, build_dataset
 from mmdet3d.models import build_model
 from mmdet.apis import multi_gpu_test, set_random_seed
 from mmdet.datasets import replace_ImageToTensor
-from mmdet3d.utils import recursive_eval
 from torch.utils.data import Subset
 
 
@@ -137,8 +136,7 @@ def main():
     if args.out is not None and not args.out.endswith((".pkl", ".pickle")):
         raise ValueError("The output file must be a pkl file.")
 
-    configs.load(args.config, recursive=True)
-    cfg = Config(recursive_eval(configs), filename=args.config)
+    cfg = load_mmcv_config(args.config)
     print(cfg)
 
     if args.cfg_options is not None:
@@ -271,13 +269,11 @@ def ablation_sampling_step():
     if args.out is not None and not args.out.endswith((".pkl", ".pickle")):
         raise ValueError("The output file must be a pkl file.")
 
-    configs.load(args.config, recursive=True)
-
     for i in [
         1, 2, 4,
         8, 10, 15, 20, 25
     ]:
-        cfg = Config(recursive_eval(configs), filename=args.config)
+        cfg = load_mmcv_config(args.config)
         cfg.model.fuser.sampling_timesteps = i
         print("evaluating sampling step, order, steps: ", cfg.model.fuser.sampler, cfg.model.fuser.solver_order,
               cfg.model.fuser.sampling_timesteps)

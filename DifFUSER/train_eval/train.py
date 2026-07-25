@@ -5,15 +5,14 @@ import time
 
 import numpy as np
 import torch
-from mmcv import Config
 from torchpack import distributed as dist
 from torchpack.environ import auto_set_run_dir, set_run_dir
-from torchpack.utils.config import configs
 
+from config_loader import load_mmcv_config
 from mmdet3d.apis import train_model
 from mmdet3d.datasets import build_dataset
 from mmdet3d.models import build_model
-from mmdet3d.utils import get_root_logger, convert_sync_batchnorm, recursive_eval
+from mmdet3d.utils import get_root_logger, convert_sync_batchnorm
 
 
 def main():
@@ -29,10 +28,7 @@ def main():
     )
     args, opts = parser.parse_known_args()
 
-    configs.load(args.config, recursive=True)
-    configs.update(opts)
-
-    cfg = Config(recursive_eval(configs), filename=args.config)
+    cfg = load_mmcv_config(args.config, opts)
 
     torch.backends.cudnn.benchmark = cfg.cudnn_benchmark
     torch.cuda.set_device(dist.local_rank())
@@ -68,6 +64,7 @@ def main():
             torch.backends.cudnn.benchmark = False
 
     datasets = [build_dataset(cfg.data.train)]
+
 
     model = build_model(cfg.model)
     model.init_weights()
