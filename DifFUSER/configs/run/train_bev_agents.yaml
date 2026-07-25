@@ -7,11 +7,24 @@ cuda_visible_devices: "2,3"
 # eval 单卡；不填则使用 cuda_visible_devices 的第一张
 eval_cuda_visible_devices: null
 
+# train hooks（勿在 mmcv_overrides 里写 data.train，会与 MaxSamples 包装冲突）
 max_train_samples: 30000
-samples_per_gpu: 4
-workers_per_gpu: 16
-val_load_interval: 10
-max_epochs: 6
+lr_scale:
+  base_lr: 1.0e-4
+  reference_total_batch: 32
+
+mmcv_overrides:
+  data:
+    samples_per_gpu: 4
+    workers_per_gpu: 16
+    val:
+      load_interval: 10
+    test:
+      load_interval: 10
+  max_epochs: 6
+  runner:
+    max_epochs: 6
+
 validate_during_train: true
 auto_resume: true
 load_from: null
