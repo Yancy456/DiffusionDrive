@@ -113,10 +113,11 @@ def train_model(
         if val_samples_per_gpu > 1:
             cfg.data.val.pipeline = replace_ImageToTensor(cfg.data.val.pipeline)
         val_dataset = build_dataset(cfg.data.val, dict(test_mode=False))
+        val_workers = cfg.data.val_workers_per_gpu
         val_dataloader = build_dataloader(
             val_dataset,
             samples_per_gpu=val_samples_per_gpu,
-            workers_per_gpu=cfg.data.workers_per_gpu,
+            workers_per_gpu=val_workers,
             dist=distributed,
             shuffle=False,
         )

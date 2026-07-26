@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 环境: conda activate difFUSER
-set -euo pipefail
+set -eo pipefail
 
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate difFUSER

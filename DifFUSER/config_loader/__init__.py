@@ -16,6 +16,8 @@ __all__ = [
     "apply_mmcv_overrides",
     "build_train_launch_config",
     "infer_num_gpus",
+    "resolve_run_directory",
+    "resolve_eval_run_directory",
 ]
 
 
@@ -39,4 +41,6 @@ from config_loader.mmcv_run import (  # noqa: E402
     apply_mmcv_overrides,
     build_train_launch_config,
     infer_num_gpus,
+    resolve_eval_run_directory,
+    resolve_run_directory,
 )

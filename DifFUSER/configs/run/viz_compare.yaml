@@ -1,7 +1,8 @@
 # DifFUSER 推理对比可视化（相机 + LiDAR + 双模态 BEV + GT/Pred map）
 # model_config 必须是含 data/model 的 MMDet 配置，不能填 configs/run/train_*.yaml
+# checkpoint 可为 runs/<exp>/<时间戳子目录>/epoch_N.pth（见 train run 的 latest.txt）
 model_config: configs/nuscenes/seg/diffuser.yaml
-checkpoint: runs/bev_agents_30k_b16/epoch_6.pth
+checkpoint: /data_minio/data0/diffusionDrive/DifFUSER/runs/bev_agents_30k_b16/20260726_135924/epoch_2.pth
 split: val
 out_dir: viz/bev_agents_eval
 max_samples: 8

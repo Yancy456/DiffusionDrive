@@ -12,7 +12,7 @@ from pathlib import Path
 
 import yaml
 
-from config_loader import load_yaml
+from config_loader import load_yaml, resolve_eval_run_directory
 
 
 def latest_checkpoint(run_dir: Path) -> Path:
@@ -45,8 +45,9 @@ def main() -> None:
         run_cfg_path = script_root / run_cfg_path
     run_cfg = load_yaml(str(run_cfg_path))
 
-    run_dir = script_root / run_cfg["run_dir"]
-    checkpoint = latest_checkpoint(run_dir)
+    effective_run_dir = resolve_eval_run_directory(script_root, run_cfg)
+    checkpoint = latest_checkpoint(effective_run_dir)
+    eval_out_dir = effective_run_dir / run_cfg["eval_out_dir"]
     model_config = run_cfg["model_config"]
     env = os.environ.copy()
     env["CUDA_VISIBLE_DEVICES"] = resolve_eval_gpu(run_cfg)
@@ -76,7 +77,7 @@ def main() -> None:
         "model_config": model_config,
         "checkpoint": str(checkpoint.relative_to(script_root)),
         "split": run_cfg["eval_split"],
-        "out_dir": run_cfg["eval_out_dir"],
+        "out_dir": str(eval_out_dir.relative_to(script_root)),
         "max_samples": run_cfg["eval_max_samples"],
         "map_score": run_cfg["eval_map_score"],
         "workers_per_gpu": run_cfg["eval_workers_per_gpu"],
@@ -87,7 +88,7 @@ def main() -> None:
         "draw_gt_boxes": True,
         "viz_modality_bev": True,
     }
-    viz_cfg_path = run_dir / "eval_viz.yaml"
+    viz_cfg_path = effective_run_dir / "eval_viz.yaml"
     with open(viz_cfg_path, "w") as file:
         yaml.safe_dump(viz_cfg, file, sort_keys=False)
 

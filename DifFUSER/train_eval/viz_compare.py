@@ -2,6 +2,7 @@
 """DifFUSER inference viz: cameras + lidar input, GT map, Pred map."""
 
 import argparse
+import copy
 import io
 import os
 from pathlib import Path

@@ -27,11 +27,14 @@ def main() -> None:
         run_cfg_path = script_root / run_cfg_path
     run_cfg = load_yaml(str(run_cfg_path))
 
-    train_config_path = build_train_launch_config(script_root, run_cfg)
+    train_config_path, effective_run_dir = build_train_launch_config(
+        script_root, run_cfg
+    )
 
     cuda_visible_devices = run_cfg["cuda_visible_devices"]
     num_gpus = infer_num_gpus(cuda_visible_devices)
-    run_dir = run_cfg["run_dir"]
+    run_dir = effective_run_dir.relative_to(script_root).as_posix()
+    print(f"Effective run dir: {run_dir}", file=sys.stderr)
 
     env = os.environ.copy()
     env["CUDA_VISIBLE_DEVICES"] = cuda_visible_devices

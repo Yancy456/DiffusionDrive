@@ -33,11 +33,13 @@ class DistValLossHook(Hook):
         model.train()
 
         runner.logger.info("Computing validation loss...")
+        runner.log_buffer.clear()
         for data_batch in self.dataloader:
             outputs = model.val_step(data_batch, runner.optimizer)
-            runner.log_buffer.update(
-                outputs["log_vars"], outputs["num_samples"]
-            )
+            log_vars = {
+                f"val/{key}": value for key, value in outputs["log_vars"].items()
+            }
+            runner.log_buffer.update(log_vars, outputs["num_samples"])
 
         model.train(was_training)
 

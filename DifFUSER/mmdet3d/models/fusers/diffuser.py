@@ -2,11 +2,10 @@ from typing import List, Optional
 import torch.nn.functional as F
 import torch
 from torch import nn
-import math
 from mmdet3d.models.builder import FUSERS
-from mmcv.runner import auto_fp16, force_fp32
-from .utils import cosine_beta_schedule, extract, replace_nan, check_nan, SinusoidalPositionEmbeddings
-from .fuser_blocks import AttentionBlock, SeparableConvBlock, DoubleInputSequential
+from mmcv.runner import force_fp32
+from .utils import cosine_beta_schedule, extract
+from .bev_wan_dit import BevWanDiT
 __all__ = ["Diffuser"]
 
 
@@ -19,15 +18,16 @@ __all__ = ["Diffuser"]
 @FUSERS.register_module()
 class Diffuser(nn.Module):  # input size: batch, C, width, length [1,64,400,600]
     def __init__(self,
-                 num_blocks=[3, 5, 5],
-                 mid_planes=[336, 128, 256],
-                 strides=[1, 2, 2],
-                 upsample_strides=[1, 2, 4],
-                 num_upsample_filters=[128, 128, 128],
                  in_channels=[256, 86],
-                 out_channels=None,  # unused
-                 onnx_export=False,
-                 attention=True,
+                 out_channels=None,
+                 dit_num_layers=2,
+                 dit_dim=384,
+                 dit_ffn_dim=1536,
+                 dit_num_heads=8,
+                 dit_patch_size=4,
+                 dit_freq_dim=256,
+                 dit_qk_norm=True,
+                 dit_cross_attn_norm=True,
 
                  num_timesteps=1000,
                  sampling_timesteps=10,
@@ -42,9 +42,7 @@ class Diffuser(nn.Module):  # input size: batch, C, width, length [1,64,400,600]
                  # FOR DDIM SOLVER
                  ddim_sampling_eta=0.0,
 
-                 # ablation
-                 shift_scale_gate='shift_scale_gate',
-                 use_diffusion_loss = True,
+                 use_diffusion_loss=True,
 
                  sensor_mask_prob=0.0,
                  sensor_mask='random',
@@ -53,119 +51,25 @@ class Diffuser(nn.Module):  # input size: batch, C, width, length [1,64,400,600]
         super(Diffuser, self).__init__()
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         self.in_planes = sum(in_channels)
-        self.act = nn.SiLU()
-        self.layer1 = []
         self.sensor_mask_prob = sensor_mask_prob
         self.sensor_mask = sensor_mask
         self.return_intermediate = return_intermediate
         self.use_diffusion_loss = use_diffusion_loss
-        self.num_upsample_filters = num_upsample_filters
+        if out_channels is None:
+            out_channels = self.in_planes
         self.out_channels = out_channels
 
-        for i in range(num_blocks[0]):
-            self.layer1.append(AttentionBlock(in_channels=self.in_planes if i == 0 else mid_planes[0],
-                                              out_channels=mid_planes[0],
-                                              stride=strides[0] if i == 0 else 1,
-                                              shift_scale_gate=shift_scale_gate,
-                                              # first_layer=i == 0))
-                                              first_layer=False))
-        self.layer1 = DoubleInputSequential(*self.layer1)
-        upsample_strides = list(map(float, upsample_strides))
-        self.deconv1 = nn.Sequential(
-            nn.ConvTranspose2d(mid_planes[1],
-                               num_upsample_filters[0],
-                               int(upsample_strides[0]),
-                               stride=int(upsample_strides[0]), bias=False
-                               ) if upsample_strides[0] >= 1 else
-            nn.Conv2d(mid_planes[1],
-                      num_upsample_filters[0],
-                      kernel_size=int(1 / upsample_strides[0]),
-                      stride=int(1 / upsample_strides[0]),
-                      bias=False),
-            nn.BatchNorm2d(num_upsample_filters[0], eps=1e-3, momentum=0.1),
-            self.act
+        self.dit = BevWanDiT(
+            in_planes=self.in_planes,
+            dim=dit_dim,
+            ffn_dim=dit_ffn_dim,
+            freq_dim=dit_freq_dim,
+            num_heads=dit_num_heads,
+            num_layers=dit_num_layers,
+            patch_size=dit_patch_size,
+            qk_norm=dit_qk_norm,
+            cross_attn_norm=dit_cross_attn_norm,
         )
-        self.layer2 = []
-        for i in range(num_blocks[1]):
-            self.layer2.append(AttentionBlock(in_channels=mid_planes[0] if i == 0 else mid_planes[1],
-                                              out_channels=mid_planes[1],
-                                              stride=strides[1] if i == 0 else 1,
-                                              shift_scale_gate=shift_scale_gate,
-                                              first_layer=i == 0))
-        self.layer2 = DoubleInputSequential(*self.layer2)
-
-        self.deconv2 = nn.Sequential(
-            nn.ConvTranspose2d(mid_planes[1],
-                               num_upsample_filters[1],
-                               int(upsample_strides[1]),
-                               stride=int(upsample_strides[1]), bias=False
-                               ) if upsample_strides[1] >= 1 else
-            nn.Conv2d(mid_planes[1],
-                      num_upsample_filters[1],
-                      kernel_size=int(1 / upsample_strides[1]),
-                      stride=int(1 / upsample_strides[1]),
-                      bias=False),
-            nn.BatchNorm2d(num_upsample_filters[1], eps=1e-3, momentum=0.1),
-            self.act
-        )
-
-        self.layer3 = []
-        for i in range(num_blocks[2]):
-            self.layer3.append(AttentionBlock(in_channels=mid_planes[1] if i == 0 else mid_planes[2],
-                                              out_channels=mid_planes[2],
-                                              stride=strides[2] if i == 0 else 1,
-                                              shift_scale_gate=shift_scale_gate,
-                                              first_layer=i == 0))
-        self.layer3 = DoubleInputSequential(*self.layer3)
-
-        self.deconv3 = nn.Sequential(
-            nn.ConvTranspose2d(mid_planes[1],
-                               num_upsample_filters[2],
-                               int(upsample_strides[2]),
-                               stride=int(upsample_strides[2]), bias=False
-                               ) if upsample_strides[2] >= 1 else
-            nn.Conv2d(mid_planes[1],
-                      num_upsample_filters[2],
-                      kernel_size=int(1 / upsample_strides[2]),
-                      stride=int(1 / upsample_strides[2]),
-                      bias=False),
-            nn.BatchNorm2d(num_upsample_filters[2], eps=1e-3, momentum=0.1),
-            self.act
-        )
-
-        self.p1_down_channel = nn.Sequential(nn.Conv2d(mid_planes[0], mid_planes[1], 3, padding=1),
-                                             nn.BatchNorm2d(mid_planes[1], momentum=0.1, eps=1e-3),
-                                             )
-        self.p2_down_channel = nn.Sequential(nn.Conv2d(mid_planes[1], mid_planes[1], 3, padding=1),
-                                             nn.BatchNorm2d(mid_planes[1], momentum=0.1, eps=1e-3),
-                                             )
-        self.p3_down_channel = nn.Sequential(nn.Conv2d(mid_planes[2], mid_planes[1], 3, padding=1),
-                                             nn.BatchNorm2d(mid_planes[1], momentum=0.1, eps=1e-3),
-                                             )
-        self.conv2_up = SeparableConvBlock(mid_planes[1], norm=True, activation=False, onnx_export=onnx_export)
-        self.conv1_up = SeparableConvBlock(mid_planes[1], norm=True, activation=True,
-                                           onnx_export=onnx_export)  # use act
-
-        self.p1_upsample = nn.Upsample(scale_factor=2, mode='nearest')
-        self.p2_upsample = nn.Upsample(scale_factor=2, mode='nearest')
-
-        self.p2_downsample = nn.MaxPool2d((2, 2))
-        self.p3_downsample = nn.MaxPool2d((2, 2))
-
-        self.conv2_down = SeparableConvBlock(mid_planes[1], norm=True, activation=True,
-                                             onnx_export=onnx_export)  # use act
-        self.conv3_down = SeparableConvBlock(mid_planes[1], norm=True, activation=True,
-                                             onnx_export=onnx_export)  # use act
-        self.conv_last = nn.Conv2d(sum(num_upsample_filters), self.in_planes, kernel_size=1)
-        self.conv_out = nn.Conv2d(sum(num_upsample_filters), self.in_planes, kernel_size=1)
-        self.relu = nn.SiLU()
-        self.attention = attention
-        if attention:
-            self.epsilon = 1e-5
-            self.p2_w1 = nn.Parameter(torch.ones(2, dtype=torch.float32), requires_grad=True)
-            self.p1_w1 = nn.Parameter(torch.ones(2, dtype=torch.float32), requires_grad=True)
-            self.p2_w2 = nn.Parameter(torch.ones(3, dtype=torch.float32), requires_grad=True)
-            self.p3_w2 = nn.Parameter(torch.ones(2, dtype=torch.float32), requires_grad=True)
 
         # Diffusion
         self.sampler = sampler
@@ -176,11 +80,9 @@ class Diffuser(nn.Module):  # input size: batch, C, width, length [1,64,400,600]
         self.ddim_sampling_eta = ddim_sampling_eta
 
         betas = cosine_beta_schedule(self.num_timesteps)
-        # betas = self.enforce_zero_terminal_snr(betas)
         alphas = 1. - betas
         alphas_cumprod = torch.cumprod(alphas, dim=0)
         alphas_cumprod_prev = F.pad(alphas_cumprod[:-1], (1, 0), value=1.)
-        timesteps = betas.shape
 
         assert self.sampling_timesteps <= self.num_timesteps
         self.is_ddim_sampling = self.sampling_timesteps < self.num_timesteps
@@ -190,13 +92,11 @@ class Diffuser(nn.Module):  # input size: batch, C, width, length [1,64,400,600]
         self.register_buffer('alphas_cumprod', alphas_cumprod)
         self.register_buffer('alphas_cumprod_prev', alphas_cumprod_prev)
 
-        # calculations for diffusion q(x_t | x_{t-1}) and others
         self.register_buffer('sqrt_alphas_cumprod', torch.sqrt(alphas_cumprod))
         self.register_buffer('sqrt_one_minus_alphas_cumprod', torch.sqrt(1. - alphas_cumprod))
         self.register_buffer('sqrt_recip_alphas_cumprod', torch.sqrt(1. / alphas_cumprod))
         self.register_buffer('sqrt_recipm1_alphas_cumprod', torch.sqrt(1. / alphas_cumprod - 1))
 
-        # DPM
         sigma_t = torch.sqrt(1 - self.alphas_cumprod)
         lambda_t = torch.log(torch.sqrt(alphas_cumprod)) - torch.log(sigma_t)
         self.register_buffer('sigma_t', sigma_t)
@@ -207,24 +107,12 @@ class Diffuser(nn.Module):  # input size: batch, C, width, length [1,64,400,600]
         self.solver_type = solver_type
         self.lower_order_nums = 0
 
-        # calculations for posterior q(x_{t-1} | x_t, x_0)
         posterior_variance = betas * (1. - alphas_cumprod_prev) / (1. - alphas_cumprod)
-        # above: equal to 1. / (1. / (1. - alpha_cumprod_tm1) + alpha_t / beta_t)
-
         self.register_buffer('posterior_variance', posterior_variance)
-
-        # below: log calculation clipped because the posterior variance is 0 at the beginning of the diffusion chain
         self.register_buffer('posterior_log_variance_clipped', torch.log(posterior_variance.clamp(min=1e-20)))
         self.register_buffer('posterior_mean_coef1', betas * torch.sqrt(alphas_cumprod_prev) / (1. - alphas_cumprod))
         self.register_buffer('posterior_mean_coef2',
                              (1. - alphas_cumprod_prev) * torch.sqrt(alphas) / (1. - alphas_cumprod))
-
-        self.time_emb = nn.Sequential(
-            SinusoidalPositionEmbeddings(self.in_planes),
-            nn.Linear(self.in_planes, self.in_planes * 4, bias=True),
-            nn.SiLU(),
-            nn.Linear(self.in_planes * 4, self.in_planes, bias=True),
-        )
 
         self.init_weights(weight_init='xavier')
         self.to(self.device)
@@ -251,33 +139,6 @@ class Diffuser(nn.Module):  # input size: batch, C, width, length [1,64,400,600]
             elif isinstance(m, nn.BatchNorm2d) or isinstance(m, nn.BatchNorm1d):
                 nn.init.constant_(m.weight, 1)
                 nn.init.constant_(m.bias, 0)
-
-    def _forward(self, p1, p2, p3):
-        p2_up = self.conv2_up(self.act(p2 + self.p2_upsample(p3)))
-        p1_out = self.conv1_up(self.act(p1 + self.p1_upsample(p2_up)))
-        p2_out = self.conv2_down(self.act(p2 + p2_up + self.p2_downsample(p1_out)))
-        p3_out = self.conv3_down(self.act(p3 + self.p3_downsample(p2_out)))
-
-        return p1_out, p2_out, p3_out
-
-    def _forward_fast_attention(self, p1, p2, p3):
-        p2_w1 = self.relu(self.p2_w1)
-        weight = p2_w1 / (torch.sum(p2_w1, dim=0) + self.epsilon)
-        p2_up = self.conv2_up(self.act(weight[0] * p2 + weight[1] * self.p2_upsample(p3)))
-        p1_w1 = self.relu(self.p1_w1)
-        weight = p1_w1 / (torch.sum(p1_w1, dim=0) + self.epsilon)
-
-        p1_out = self.conv1_up(self.act(weight[0] * p1 + weight[1] * self.p1_upsample(p2_up)))
-
-        p2_w2 = self.relu(self.p2_w2)
-        weight = p2_w2 / (torch.sum(p2_w2, dim=0) + self.epsilon)
-        p2_out = self.conv2_down(self.act(weight[0] * p2 + weight[1] * p2_up + weight[2] * self.p2_downsample(p1_out)))
-
-        p3_w2 = self.relu(self.p3_w2)
-        weight = p3_w2 / (torch.sum(p3_w2, dim=0) + self.epsilon)
-        p3_out = self.conv3_down(self.act(weight[0] * p3 + weight[1] * self.p3_downsample(p2_out)))
-
-        return p1_out, p2_out, p3_out
 
     @force_fp32(apply_to=('pred',))
     def get_noise_loss(self, pred, target):
@@ -341,40 +202,20 @@ class Diffuser(nn.Module):  # input size: batch, C, width, length [1,64,400,600]
         return x_pred, diffuse_loss if self.use_diffusion_loss else torch.tensor(0.0, device=self.device), intermediate_feats
 
     def model_prediction(self, x_t, x_start, ts):
-        t = self.time_emb(ts)
-        # Ver 1
-        c = x_start + t.unsqueeze(-1).unsqueeze(-1)
-
-        x, c1 = self.layer1(x_t, c)
-        p1 = self.p1_down_channel(x)
-
-        x, c2 = self.layer2(x, c1)
-        p2 = self.p2_down_channel(x)
-
-        x, c3 = self.layer3(x, c2)
-        p3 = self.p3_down_channel(x)
-
-        if self.attention:
-            p1_out, p2_out, p3_out = self._forward_fast_attention(p1, p2, p3)
-        else:
-            p1_out, p2_out, p3_out = self._forward(p1, p2, p3)
-
-        up1 = self.deconv1(p1_out)
-        up2 = self.deconv2(p2_out)
-        up3 = self.deconv3(p3_out)
-
-        x = F.silu(torch.cat([up1, up2, up3], dim=1))
+        model_out = self.dit(x_t, ts, condition=x_start)
 
         if self.objective == 'pred_x0':
-            x_pred = self.conv_last(x)
+            x_pred = model_out
             pred_noise = self.predict_noise_from_start(x_start,
                                                        ts,
                                                        x_pred)
         elif self.objective == 'pred_noise':
-            pred_noise = self.conv_last(x)
+            pred_noise = model_out
             x_pred = self.predict_start_from_noise(x_start,
                                                    ts,
                                                    pred_noise)
+        else:
+            raise NotImplementedError
 
         return x_pred, pred_noise
 
@@ -828,24 +669,27 @@ class Diffuser(nn.Module):  # input size: batch, C, width, length [1,64,400,600]
 
 if __name__ == '__main__':
     batch_size = 1
-    input_height = 180  # 256
-    input_width = 180  # 288
-    # random from 0-999
+    input_height = 128
+    input_width = 128
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    t = torch.randint(0, 999, (batch_size, 1)).to(device)
 
     model = Diffuser(
         in_channels=[256, 80],
-        num_blocks=[3, 5, 5],
-        mid_planes=[64, 128, 256],
-        strides=[1, 2, 2],
-        upsample_strides=[1, 2, 4],
-        num_upsample_filters=[128, 128, 128],
-        attention=True
+        out_channels=336,
+        dit_num_layers=2,
+        dit_dim=384,
+        dit_patch_size=4,
+        sampling_timesteps=4,
     )
-    # model.apply(init_params)
-    model.training = False
-    cam = torch.randn(batch_size, 256, input_height, input_width, requires_grad=True).to(device)
-    lidar = torch.randn(batch_size, 80, input_height, input_width, requires_grad=True).to(device)
+    model.training = True
+    cam = torch.randn(batch_size, 256, input_height, input_width, device=device)
+    lidar = torch.randn(batch_size, 80, input_height, input_width, device=device)
     x = [cam, lidar]
-    x_pred, diffuse_loss = model(x, t)
+    x_pred, diffuse_loss, _ = model(x)
+    assert x_pred.shape == (batch_size, 336, input_height, input_width)
+    print('train ok', diffuse_loss.item(), x_pred.shape)
+
+    model.training = False
+    x_pred, diffuse_loss, _ = model(x)
+    assert x_pred.shape == (batch_size, 336, input_height, input_width)
+    print('eval ok', x_pred.shape)

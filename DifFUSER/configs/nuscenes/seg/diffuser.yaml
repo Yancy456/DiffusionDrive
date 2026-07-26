@@ -75,8 +75,16 @@ model:
   fuser:
     type: Diffuser
     in_channels: [80, 256]
-    mid_planes: [ 336, 128, 256 ]
-    out_channels: 336 #256
+    out_channels: 336
+
+    dit_num_layers: 2
+    dit_dim: 384
+    dit_ffn_dim: 1536
+    dit_num_heads: 8
+    dit_patch_size: 4
+    dit_freq_dim: 256
+    dit_qk_norm: true
+    dit_cross_attn_norm: true
 
     # SAMPLER CONFIG
     sampler: ddim # 'ddim' 'dpmsolver' 'dpmsolver++' 'sde-dpmsolver 'sde-dpmsolver++' 'deis'

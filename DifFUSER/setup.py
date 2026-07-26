@@ -16,6 +16,7 @@ def make_cuda_ext(
         define_macros += [("WITH_CUDA", None)]
         extension = CUDAExtension
         extra_compile_args["nvcc"] = extra_args + [
+            "-allow-unsupported-compiler",
             "-D__CUDA_NO_HALF_OPERATORS__",
             "-D__CUDA_NO_HALF_CONVERSIONS__",
             "-D__CUDA_NO_HALF2_OPERATORS__",
