@@ -35,7 +35,6 @@ def main() -> None:
     if cfg.model.fuser.type == "Diffuser":
         cfg.model.fuser.return_intermediate = args.viz_intermediate
 
-    torch.backends.cudnn.benchmark = cfg.cudnn_benchmark
     torch.cuda.set_device(dist.local_rank())
 
     # build the dataloader

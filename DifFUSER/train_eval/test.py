@@ -58,11 +58,6 @@ def parse_args():
     )
     parser.add_argument("--seed", type=int, default=0, help="random seed")
     parser.add_argument(
-        "--deterministic",
-        action="store_true",
-        help="whether to set deterministic options for CUDNN backend.",
-    )
-    parser.add_argument(
         "--cfg-options",
         nargs="+",
         action=DictAction,
@@ -141,7 +136,6 @@ def main():
 
     if args.cfg_options is not None:
         cfg.merge_from_dict(args.cfg_options)
-    torch.backends.cudnn.benchmark = cfg.get("cudnn_benchmark", False)
     # spconv + forked DataLoader workers after CUDA init can yield empty voxels (N=0).
     cfg.data.workers_per_gpu = 0
 
@@ -169,7 +163,7 @@ def main():
 
     # set random seeds
     if args.seed is not None:
-        set_random_seed(args.seed, deterministic=args.deterministic)
+        set_random_seed(args.seed)
 
     # build the dataloader
     base_dataset = build_dataset(cfg.data.test)
@@ -254,7 +248,6 @@ def ablation_sampling_step():
     args = parse_args()
     dist.init()
 
-    torch.backends.cudnn.benchmark = True
     torch.cuda.set_device(dist.local_rank())
 
     assert args.out or args.eval or args.format_only or args.show or args.show_dir, (
@@ -281,9 +274,6 @@ def ablation_sampling_step():
 
         if args.cfg_options is not None:
             cfg.merge_from_dict(args.cfg_options)
-        # set cudnn_benchmark
-        if cfg.get("cudnn_benchmark", False):
-            torch.backends.cudnn.benchmark = True
 
         cfg.model.pretrained = None
         # in case the test dataset is concatenated
@@ -309,7 +299,7 @@ def ablation_sampling_step():
 
         # set random seeds
         if args.seed is not None:
-            set_random_seed(args.seed, deterministic=args.deterministic)
+            set_random_seed(args.seed)
 
         # build the dataloader
         dataset = build_dataset(cfg.data.test)

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import yaml
 
-from config_loader import load_yaml, resolve_eval_run_directory
+from config_loader import load_yaml
 
 
 def latest_checkpoint(run_dir: Path) -> Path:
@@ -45,7 +45,7 @@ def main() -> None:
         run_cfg_path = script_root / run_cfg_path
     run_cfg = load_yaml(str(run_cfg_path))
 
-    effective_run_dir = resolve_eval_run_directory(script_root, run_cfg)
+    effective_run_dir = script_root / run_cfg["eval_run_dir"]
     checkpoint = latest_checkpoint(effective_run_dir)
     eval_out_dir = effective_run_dir / run_cfg["eval_out_dir"]
     model_config = run_cfg["model_config"]

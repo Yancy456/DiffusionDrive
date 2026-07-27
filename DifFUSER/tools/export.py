@@ -44,9 +44,6 @@ def main():
     if args.cfg_options is not None:
         cfg.merge_from_dict(args.cfg_options)
 
-    # set cudnn_benchmark
-    torch.backends.cudnn.benchmark = True
-
     cfg.model.pretrained = None
     if isinstance(cfg.data.test, dict):
         cfg.data.test.test_mode = True

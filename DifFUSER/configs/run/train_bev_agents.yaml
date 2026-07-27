@@ -1,11 +1,9 @@
 # DifFUSER BEV agents training (vehicle / pedestrian / ego)
 # TensorBoard 查看全部子 run: tensorboard --logdir runs/bev_agents_30k_b16
-# 在同一时间戳子目录内 resume: run_subdir: "YYYYMMDD_HHMMSS" 且 auto_resume: true
+# 续训：run_subdir 指到已有时间戳目录，并在 mmcv_overrides 里设 resume_from
 model_config: configs/nuscenes/seg/diffuser.yaml
 run_dir: runs/bev_agents_30k_b16
-new_run_per_launch: true
 run_subdir: null
-auto_resume: false
 
 # GPU：手动指定物理卡号，卡数由逗号分隔数量自动推断
 cuda_visible_devices: "0,1,2,3"
@@ -13,12 +11,13 @@ cuda_visible_devices: "0,1,2,3"
 eval_cuda_visible_devices: null
 
 # train hooks（勿在 mmcv_overrides 里写 data.train，会与 MaxSamples 包装冲突）
-max_train_samples: 60000
-lr_scale:
-  base_lr: 1.0e-4
-  reference_total_batch: 32
+max_train_samples: 40000
 
 mmcv_overrides:
+  # load_from: pretrained/xxx.pth
+  # resume_from: runs/bev_agents_30k_b16/YYYYMMDD_HHMMSS/epoch_N.pth
+  optimizer:
+    lr: 1.0e-4
   data:
     samples_per_gpu: 4
     workers_per_gpu: 16
@@ -30,15 +29,22 @@ mmcv_overrides:
   max_epochs: 10
   runner:
     max_epochs: 10
+  lr_config:
+    policy: CosineAnnealing
+    min_lr_ratio: 1.0e-6
+    by_epoch: true
+    warmup: linear
+    warmup_iters: 1
+    warmup_by_epoch: true
+    warmup_ratio: 0.01
+  momentum_config: null
 
 validate_during_train: true
 # 训练中验证：DistValLossHook 只记录 val loss（无 mAP），见 mmdet3d/runner/val_loss_hook.py
-load_from: null
-resume_from: null
 
 # post-train eval / viz (used by run_eval_bev_agents.py)
-# eval_run_subdir: null 时使用 run_dir/latest.txt 指向的训练子目录
-eval_run_subdir: null
+# 评测目标 run 目录（相对 DifFUSER 根，需含 epoch_*.pth）
+eval_run_dir: runs/bev_agents_30k_b16/20260726_135924
 eval_workers_per_gpu: 1
 eval_split: val
 eval_out_dir: viz

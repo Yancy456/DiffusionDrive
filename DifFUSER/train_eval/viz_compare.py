@@ -267,7 +267,6 @@ def main():
             f"(e.g. configs/nuscenes/seg/diffuser.yaml), got: {model_config}"
         )
 
-    torch.backends.cudnn.benchmark = cfg.cudnn_benchmark
     torch.cuda.set_device(dist.local_rank())
 
     dataset = build_dataset(cfg.data[split])

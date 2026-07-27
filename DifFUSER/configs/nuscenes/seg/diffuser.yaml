@@ -149,10 +149,15 @@ optimizer_config:
     norm_type: 2
 
 lr_config:
-  policy: cyclic
+  policy: CosineAnnealing
+  min_lr_ratio: 1.0e-4
+  by_epoch: true
+  warmup: linear
+  warmup_iters: 1
+  warmup_by_epoch: true
+  warmup_ratio: 0.01
 
-momentum_config:
-  policy: cyclic
+momentum_config: null
 
 max_epochs: 6
 fp16:

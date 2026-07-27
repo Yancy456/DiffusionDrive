@@ -39,7 +39,6 @@ def main():
     cfg = load_mmcv_config(args.config, opts)
     print("####configs####")
 
-    torch.backends.cudnn.benchmark = cfg.cudnn_benchmark
     torch.cuda.set_device(args.local_rank)
     print('####local_rank####')
 
@@ -62,16 +61,10 @@ def main():
 
     # set random seeds
     if cfg.seed is not None:
-        logger.info(
-            f"Set random seed to {cfg.seed}, "
-            f"deterministic mode: {cfg.deterministic}"
-        )
+        logger.info(f"Set random seed to {cfg.seed}")
         random.seed(cfg.seed)
         np.random.seed(cfg.seed)
         torch.manual_seed(cfg.seed)
-        if cfg.deterministic:
-            torch.backends.cudnn.deterministic = True
-            torch.backends.cudnn.benchmark = False
 
     print("Building dataset.")
     datasets = [build_dataset(cfg.data.train)]
