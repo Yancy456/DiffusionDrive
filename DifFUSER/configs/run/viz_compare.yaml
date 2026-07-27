@@ -2,9 +2,11 @@
 # model_config 必须是含 data/model 的 MMDet 配置，不能填 configs/run/train_*.yaml
 # checkpoint 可为 runs/<exp>/<时间戳子目录>/epoch_N.pth（见 train run 的 latest.txt）
 model_config: configs/nuscenes/seg/diffuser.yaml
-checkpoint: /data_minio/data0/diffusionDrive/DifFUSER/runs/bev_agents_30k_b16/20260726_135924/epoch_9.pth
+checkpoint: /data_minio/data0/diffusionDrive/DifFUSER/runs/bev_agents_30k_b16/20260727_025721/epoch_10.pth
 split: val
+# 输出根目录；每次运行在其下新建时间戳子目录（见 out_subdir）
 out_dir: viz/bev_agents_eval
+out_subdir: null
 max_samples: 8
 map_score: 0.5
 workers_per_gpu: 0

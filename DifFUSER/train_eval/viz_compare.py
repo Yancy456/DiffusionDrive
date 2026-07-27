@@ -21,7 +21,7 @@ from torch.utils.data import Subset
 from torchpack import distributed as dist
 from tqdm import tqdm
 
-from config_loader import load_mmcv_config, load_yaml
+from config_loader import load_mmcv_config, load_yaml, resolve_run_directory
 from mmdet3d.core import LiDARInstance3DBoxes
 from mmdet3d.core.utils.visualize import MAP_PALETTE, OBJECT_PALETTE
 from mmdet3d.datasets import build_dataloader, build_dataset
@@ -250,7 +250,6 @@ def main():
     model_config = run_cfg["model_config"]
     checkpoint = run_cfg["checkpoint"]
     split = run_cfg["split"]
-    out_dir = run_cfg["out_dir"]
     max_samples = int(run_cfg["max_samples"])
     map_score = float(run_cfg["map_score"])
     workers_per_gpu = int(run_cfg["workers_per_gpu"])
@@ -259,6 +258,15 @@ def main():
     panel_size = int(run_cfg["panel_size"])
     draw_gt_boxes = bool(run_cfg["draw_gt_boxes"])
     viz_modality_bev = bool(run_cfg["viz_modality_bev"])
+
+    script_root = Path(__file__).resolve().parents[1]
+    effective_out = resolve_run_directory(
+        script_root,
+        {"run_dir": run_cfg["out_dir"], "run_subdir": run_cfg["out_subdir"]},
+    )
+    out_dir = effective_out.relative_to(script_root).as_posix()
+    if dist.is_master():
+        print(f"Effective out dir: {out_dir}", flush=True)
 
     cfg = load_mmcv_config(model_config)
     if not hasattr(cfg, "data"):

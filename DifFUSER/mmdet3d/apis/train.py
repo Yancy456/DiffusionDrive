@@ -60,9 +60,6 @@ def train_model(
     # build runner
     optimizer = build_optimizer(model, cfg.optimizer)
 
-
-
-
     runner = build_runner(
         cfg.runner,
         default_args=dict(

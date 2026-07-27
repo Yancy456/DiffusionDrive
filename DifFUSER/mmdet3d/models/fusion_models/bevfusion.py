@@ -328,7 +328,16 @@ class BEVFusion(Base3DFusionModel):
                 else:
                     raise ValueError(f"unsupported head: {type}")
                 for name, val in losses.items():
+                    # Train: requires_grad 区分 loss vs stats。
+                    # Val（DistValLossHook 的 no_grad）：requires_grad 恒为 False，
+                    # 仍把真实 loss 记入 loss/，否则 val/loss 会只剩 noise。
                     if val.requires_grad:
+                        as_loss = True
+                    elif not torch.is_grad_enabled():
+                        as_loss = type == "map" or "loss" in name
+                    else:
+                        as_loss = False
+                    if as_loss:
                         outputs[f"loss/{type}/{name}"] = val * self.loss_scale[type]
                     else:
                         outputs[f"stats/{type}/{name}"] = val
