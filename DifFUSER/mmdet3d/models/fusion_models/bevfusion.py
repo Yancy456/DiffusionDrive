@@ -15,6 +15,7 @@ from mmdet3d.models.builder import (
 )
 from mmdet3d.ops import Voxelization, DynamicScatter
 from mmdet3d.models import FUSIONMODELS
+from mmdet3d.models.world_models import FutureSketchDiffuser, LatentWorldModel
 
 
 from .base import Base3DFusionModel
@@ -31,6 +32,7 @@ class BEVFusion(Base3DFusionModel):
         fuser: Dict[str, Any],
         decoder: Dict[str, Any],
         heads: Dict[str, Any],
+        future_pred=None,
         **kwargs,
     ) -> None:
         super().__init__()
@@ -76,6 +78,33 @@ class BEVFusion(Base3DFusionModel):
         for name in heads:
             if heads[name] is not None:
                 self.heads[name] = build_head(heads[name])
+
+        self.future_pred = future_pred
+        self.future_world_model = None
+        if future_pred is not None:
+            mode = future_pred["mode"]
+            if mode == "latent_wm":
+                self.future_world_model = LatentWorldModel(
+                    channels=self.fuser.out_channels,
+                    hidden_channels=future_pred["hidden_channels"],
+                    num_blocks=future_pred["num_blocks"],
+                    num_future=future_pred["num_future"],
+                )
+            elif mode == "diffusion_wm":
+                self.future_world_model = FutureSketchDiffuser(
+                    feature_channels=self.fuser.out_channels,
+                    num_classes=len(heads["map"]["classes"]),
+                    num_future=future_pred["num_future"],
+                    latent_size=future_pred["latent_size"],
+                    sampling_timesteps=future_pred["sampling_timesteps"],
+                    dit_num_layers=future_pred["dit_num_layers"],
+                    dit_dim=future_pred["dit_dim"],
+                    dit_ffn_dim=future_pred["dit_ffn_dim"],
+                    dit_num_heads=future_pred["dit_num_heads"],
+                    dit_patch_size=future_pred["dit_patch_size"],
+                )
+            else:
+                raise ValueError(f"unsupported future prediction mode: {mode}")
 
         if "loss_scale" in kwargs:
             self.loss_scale = kwargs["loss_scale"]
@@ -206,6 +235,9 @@ class BEVFusion(Base3DFusionModel):
         lidar_aug_matrix,
         metas,
         gt_masks_bev=None,
+        gt_masks_bev_future=None,
+        future_valid=None,
+        gt_ego_futures=None,
         gt_bboxes_3d=None,
         gt_labels_3d=None,
         **kwargs,
@@ -226,6 +258,9 @@ class BEVFusion(Base3DFusionModel):
                 lidar_aug_matrix,
                 metas,
                 gt_masks_bev,
+                gt_masks_bev_future,
+                future_valid,
+                gt_ego_futures,
                 gt_bboxes_3d,
                 gt_labels_3d,
                 **kwargs,
@@ -247,6 +282,9 @@ class BEVFusion(Base3DFusionModel):
         lidar_aug_matrix,
         metas,
         gt_masks_bev=None,
+        gt_masks_bev_future=None,
+        future_valid=None,
+        gt_ego_futures=None,
         gt_bboxes_3d=None,
         gt_labels_3d=None,
         **kwargs,
@@ -299,6 +337,7 @@ class BEVFusion(Base3DFusionModel):
         else:
             assert len(features) == 1, features
             x = features[0]
+        fused_x = x
         # self.times['fuser'].append(time.time() - tic)
 
 
@@ -310,6 +349,26 @@ class BEVFusion(Base3DFusionModel):
             # print(flop_count_table(FlopCountAnalysis(self.decoder["backbone"], x.clone())))
         x = self.decoder["backbone"](x)
         x = self.decoder["neck"](x)
+        future_logits = None
+        future_diffusion_loss = None
+        if self.future_world_model is not None:
+            if self.future_pred["mode"] == "latent_wm":
+                future_features = self.future_world_model(fused_x, gt_ego_futures)
+                decoded_future = []
+                for future_feature in future_features:
+                    decoded = self.decoder["backbone"](future_feature)
+                    decoded = self.decoder["neck"](decoded)
+                    decoded_future.append(
+                        self.heads["map"].predict_logits(decoded)
+                    )
+                future_logits = torch.stack(decoded_future, dim=1)
+            else:
+                future_logits, future_diffusion_loss = self.future_world_model(
+                    fused_x,
+                    gt_ego_futures,
+                    gt_masks_bev_future,
+                    future_valid,
+                )
         # self.times['decoder'].append(time.time() - tic)
         if len(intermediate_feats) > 0:
             for i, feat in enumerate(intermediate_feats):
@@ -343,6 +402,23 @@ class BEVFusion(Base3DFusionModel):
                         outputs[f"stats/{type}/{name}"] = val
             losses["noise_loss"] = noise_loss
             outputs[f"loss/noise_loss"] = losses['noise_loss'] * self.loss_scale["noise_loss"]
+            if future_logits is not None:
+                valid = future_valid.reshape(-1) > 0
+                flat_logits = future_logits.flatten(0, 1)
+                flat_targets = gt_masks_bev_future.flatten(0, 1)
+                if valid.any():
+                    future_losses = self.heads["map"].loss_from_logits(
+                        flat_logits[valid], flat_targets[valid]
+                    )
+                    for name, value in future_losses.items():
+                        outputs[f"loss/future/{name}"] = (
+                            value * self.future_pred["loss_weight"]
+                        )
+                if future_diffusion_loss is not None:
+                    outputs["loss/future/diffusion"] = (
+                        future_diffusion_loss
+                        * self.future_pred["diffusion_loss_weight"]
+                    )
             return outputs
         else:
             outputs = [{} for _ in range(batch_size)]
@@ -394,6 +470,21 @@ class BEVFusion(Base3DFusionModel):
                             {
                                 "masks_bev": logits[k].cpu(),
                                 "gt_masks_bev": gt_masks_bev[k].cpu(),
+                                "masks_bev_future": (
+                                    torch.sigmoid(future_logits[k]).cpu()
+                                    if future_logits is not None
+                                    else None
+                                ),
+                                "gt_masks_bev_future": (
+                                    gt_masks_bev_future[k].cpu()
+                                    if gt_masks_bev_future is not None
+                                    else None
+                                ),
+                                "future_valid": (
+                                    future_valid[k].cpu()
+                                    if future_valid is not None
+                                    else None
+                                ),
                                 "masks_bev_intermediate": [logit[k].cpu() for logit in logits_intermediate] if len(logits_intermediate) > 0 else None,
                             }
                         )

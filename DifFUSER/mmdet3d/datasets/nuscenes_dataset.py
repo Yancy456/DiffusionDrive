@@ -1,4 +1,5 @@
 import tempfile
+import copy
 from os import path as osp
 from typing import Any, Dict
 
@@ -137,9 +138,15 @@ class NuScenesDataset(Custom3DDataset):
         test_mode=False,
         eval_version="detection_cvpr_2019",
         use_valid_flag=False,
+        future_frames=0,
     ) -> None:
         self.load_interval = load_interval
         self.use_valid_flag = use_valid_flag
+        self.future_frames = future_frames
+        if future_frames > 0:
+            pipeline = self._with_future_pipeline(
+                pipeline, dataset_root, map_classes, object_classes
+            )
         super().__init__(
             dataset_root=dataset_root,
             ann_file=ann_file,
@@ -151,6 +158,7 @@ class NuScenesDataset(Custom3DDataset):
             test_mode=test_mode,
         )
         self.map_classes = map_classes
+        self._build_future_index()
 
         self.with_velocity = with_velocity
         self.eval_version = eval_version
@@ -165,6 +173,56 @@ class NuScenesDataset(Custom3DDataset):
                 use_map=False,
                 use_external=False,
             )
+
+    @staticmethod
+    def _with_future_pipeline(pipeline, dataset_root, map_classes, object_classes):
+        pipeline = copy.deepcopy(pipeline)
+        future_transform = dict(
+            type="LoadFutureBEVSegmentation",
+            dataset_root=dataset_root,
+            xbound=[-50.0, 50.0, 0.5],
+            ybound=[-50.0, 50.0, 0.5],
+            classes=map_classes,
+            object_classes=object_classes,
+            vehicle_classes=[
+                "car",
+                "truck",
+                "construction_vehicle",
+                "bus",
+                "trailer",
+                "motorcycle",
+                "bicycle",
+            ],
+            pedestrian_classes=["pedestrian"],
+            ego_size=[4.084, 1.85],
+        )
+        flip_index = next(
+            index
+            for index, transform in enumerate(pipeline)
+            if transform["type"] == "RandomFlip3D"
+        ) if any(transform["type"] == "RandomFlip3D" for transform in pipeline) else next(
+            index
+            for index, transform in enumerate(pipeline)
+            if transform["type"] == "PointsRangeFilter"
+        )
+        pipeline.insert(flip_index, future_transform)
+        collect = next(
+            transform for transform in pipeline if transform["type"] == "Collect3D"
+        )
+        collect["keys"].extend(
+            ["gt_masks_bev_future", "future_valid", "gt_ego_futures"]
+        )
+        return pipeline
+
+    def _build_future_index(self):
+        self.token_to_next = {}
+        if self.future_frames <= 0:
+            return
+        sample_path = osp.join(self.dataset_root, self.version, "sample.json")
+        sample_records = mmcv.load(sample_path)
+        self.token_to_next = {
+            sample["token"]: sample["next"] for sample in sample_records
+        }
 
     def get_cat_ids(self, idx):
         """Get category distribution of single scene.
@@ -201,6 +259,7 @@ class NuScenesDataset(Custom3DDataset):
         """
         data = mmcv.load(ann_file)
         data_infos = list(sorted(data["infos"], key=lambda e: e["timestamp"]))
+        self.all_data_infos = {info["token"]: info for info in data_infos}
         data_infos = data_infos[:: self.load_interval]
         self.metadata = data["metadata"]
         self.version = self.metadata["version"]
@@ -277,6 +336,17 @@ class NuScenesDataset(Custom3DDataset):
         annos = self.get_ann_info(index)
         # annos = None # test server submission
         data["ann_info"] = annos
+        if self.future_frames > 0:
+            future_infos = []
+            next_token = info["token"]
+            for _ in range(self.future_frames):
+                next_token = self.token_to_next[next_token] if next_token else ""
+                if not next_token or next_token not in self.all_data_infos:
+                    future_infos.append(None)
+                    next_token = ""
+                else:
+                    future_infos.append(self.all_data_infos[next_token])
+            data["future_infos"] = future_infos
         return data
 
     def get_ann_info(self, index):
@@ -526,6 +596,38 @@ class NuScenesDataset(Custom3DDataset):
         metrics["map/mean/iou@max"] = ious.max(dim=1).values.mean().item()
         return metrics
 
+    def evaluate_future_map(self, results):
+        thresholds = torch.tensor([0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65])
+        num_future = results[0]["masks_bev_future"].shape[0]
+        num_classes = len(self.map_classes)
+        metrics = {}
+        for step in range(num_future):
+            tp = torch.zeros(num_classes, len(thresholds))
+            fp = torch.zeros_like(tp)
+            fn = torch.zeros_like(tp)
+            for result in results:
+                if result["future_valid"][step] <= 0:
+                    continue
+                prediction = result["masks_bev_future"][step].reshape(
+                    num_classes, -1, 1
+                ) >= thresholds
+                target = result["gt_masks_bev_future"][step].bool().reshape(
+                    num_classes, -1, 1
+                )
+                tp += (prediction & target).sum(dim=1)
+                fp += (prediction & ~target).sum(dim=1)
+                fn += (~prediction & target).sum(dim=1)
+            ious = tp / (tp + fp + fn + 1e-7)
+            horizon = 0.5 * (step + 1)
+            for class_index, name in enumerate(self.map_classes):
+                metrics[
+                    f"future@{horizon:.1f}s/{name}/iou@max"
+                ] = ious[class_index].max().item()
+            metrics[f"future@{horizon:.1f}s/mean/iou@max"] = (
+                ious.max(dim=1).values.mean().item()
+            )
+        return metrics
+
     def evaluate(
         self,
         results,
@@ -551,6 +653,11 @@ class NuScenesDataset(Custom3DDataset):
 
         if "masks_bev" in results[0]:
             metrics.update(self.evaluate_map(results))
+        if (
+            "masks_bev_future" in results[0]
+            and results[0]["masks_bev_future"] is not None
+        ):
+            metrics.update(self.evaluate_future_map(results))
 
         if "boxes_3d" in results[0]:
             result_files, tmp_dir = self.format_results(results, jsonfile_prefix)

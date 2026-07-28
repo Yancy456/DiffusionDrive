@@ -258,6 +258,16 @@ class RandomFlip3D:
                 data["gt_bboxes_3d"].flip("horizontal")
             if "gt_masks_bev" in data:
                 data["gt_masks_bev"] = data["gt_masks_bev"][:, :, ::-1].copy()
+            if "gt_masks_bev_future" in data:
+                data["gt_masks_bev_future"] = data["gt_masks_bev_future"][:, :, :, ::-1].copy()
+            if "gt_ego_futures" in data:
+                data["gt_ego_futures"][:, 1] *= -1
+                data["gt_ego_futures"][:, 2] *= -1
+            if "gt_masks_bev_future" in data:
+                data["gt_masks_bev_future"] = data["gt_masks_bev_future"][:, :, :, ::-1].copy()
+            if "gt_ego_futures" in data:
+                data["gt_ego_futures"][:, 1] *= -1
+                data["gt_ego_futures"][:, 2] *= -1
 
         if flip_vertical:
             rotation = np.array([[-1, 0, 0], [0, 1, 0], [0, 0, 1]]) @ rotation
@@ -267,6 +277,16 @@ class RandomFlip3D:
                 data["gt_bboxes_3d"].flip("vertical")
             if "gt_masks_bev" in data:
                 data["gt_masks_bev"] = data["gt_masks_bev"][:, ::-1, :].copy()
+            if "gt_masks_bev_future" in data:
+                data["gt_masks_bev_future"] = data["gt_masks_bev_future"][:, :, ::-1, :].copy()
+            if "gt_ego_futures" in data:
+                data["gt_ego_futures"][:, 0] *= -1
+                data["gt_ego_futures"][:, 2] = np.pi - data["gt_ego_futures"][:, 2]
+            if "gt_masks_bev_future" in data:
+                data["gt_masks_bev_future"] = data["gt_masks_bev_future"][:, :, ::-1, :].copy()
+            if "gt_ego_futures" in data:
+                data["gt_ego_futures"][:, 0] *= -1
+                data["gt_ego_futures"][:, 2] = np.pi - data["gt_ego_futures"][:, 2]
 
         data["lidar_aug_matrix"][:3, :] = rotation @ data["lidar_aug_matrix"][:3, :]
         return data

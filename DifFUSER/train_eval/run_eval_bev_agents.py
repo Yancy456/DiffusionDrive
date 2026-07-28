@@ -78,6 +78,7 @@ def main() -> None:
         "checkpoint": str(checkpoint.relative_to(script_root)),
         "split": run_cfg["eval_split"],
         "out_dir": str(eval_out_dir.relative_to(script_root)),
+        "out_subdir": None,
         "max_samples": run_cfg["eval_max_samples"],
         "map_score": run_cfg["eval_map_score"],
         "workers_per_gpu": run_cfg["eval_workers_per_gpu"],

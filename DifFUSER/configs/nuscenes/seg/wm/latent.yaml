@@ -1,0 +1,17 @@
+model:
+  future_pred:
+    mode: latent_wm
+    num_future: 3
+    hidden_channels: 336
+    num_blocks: 3
+    loss_weight: 1.0
+    diffusion_loss_weight: 0.0
+
+data:
+  train:
+    dataset:
+      future_frames: 3
+  val:
+    future_frames: 3
+  test:
+    future_frames: 3

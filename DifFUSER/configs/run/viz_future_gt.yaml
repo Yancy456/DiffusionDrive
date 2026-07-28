@@ -1,0 +1,4 @@
+model_config: configs/nuscenes/seg/wm/latent.yaml
+split: val
+sample_indices: [0, 100, 500]
+out_dir: viz/future_bev_gt

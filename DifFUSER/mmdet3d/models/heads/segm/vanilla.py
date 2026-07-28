@@ -117,22 +117,31 @@ class BEVSegmentationHead(nn.Module):
         x: torch.Tensor,
         target: Optional[torch.Tensor] = None,
     ) -> Union[torch.Tensor, Dict[str, Any]]:
+        x = self.predict_logits(x)
+
+        if self.training:
+            return self.loss_from_logits(x, target)
+        return torch.sigmoid(x)
+
+    def predict_logits(self, x: torch.Tensor) -> torch.Tensor:
         if isinstance(x, (list, tuple)):
             x = x[0]
 
         x = self.transform(x)
-        x = self.classifier(x)
+        return self.classifier(x)
 
-        if self.training:
-            losses = {}
-            for index, name in enumerate(self.classes):
-                if self.loss == "xent":
-                    loss = sigmoid_xent_loss(x[:, index], target[:, index])
-                elif self.loss == "focal":
-                    loss = sigmoid_focal_loss(x[:, index], target[:, index])
-                else:
-                    raise ValueError(f"unsupported loss: {self.loss}")
-                losses[f"{name}/{self.loss}"] = loss
-            return losses
-        else:
-            return torch.sigmoid(x)
+    def loss_from_logits(
+        self,
+        logits: torch.Tensor,
+        target: torch.Tensor,
+    ) -> Dict[str, torch.Tensor]:
+        losses = {}
+        for index, name in enumerate(self.classes):
+            if self.loss == "xent":
+                loss = sigmoid_xent_loss(logits[:, index], target[:, index])
+            elif self.loss == "focal":
+                loss = sigmoid_focal_loss(logits[:, index], target[:, index])
+            else:
+                raise ValueError(f"unsupported loss: {self.loss}")
+            losses[f"{name}/{self.loss}"] = loss
+        return losses

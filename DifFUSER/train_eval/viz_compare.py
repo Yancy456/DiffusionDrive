@@ -338,6 +338,14 @@ def main():
         with torch.no_grad():
             outputs = model(**data)
         pred_masks = outputs[0]["masks_bev"].cpu().numpy() >= map_score
+        pred_future_masks = outputs[0]["masks_bev_future"]
+        if pred_future_masks is not None:
+            pred_future_masks = pred_future_masks.numpy() >= map_score
+            gt_future_masks = (
+                outputs[0]["gt_masks_bev_future"].numpy().astype(bool)
+            )
+        else:
+            gt_future_masks = None
 
         gt_bboxes = None
         gt_labels = None
@@ -414,21 +422,49 @@ def main():
             )
         bottom_tiles.extend([gt_img, pred_img])
         bottom = hstack_images(bottom_tiles)
+        rows = [cams_row, bottom]
+
+        if pred_future_masks is not None:
+            future_tiles = []
+            for step in range(pred_future_masks.shape[0]):
+                horizon = 0.5 * (step + 1)
+                future_gt = put_title(
+                    resize_square(
+                        render_map(gt_future_masks[step], cfg.map_classes),
+                        panel_size,
+                    ),
+                    f"GT t+{horizon:.1f}s",
+                )
+                future_pred = put_title(
+                    resize_square(
+                        render_map(pred_future_masks[step], cfg.map_classes),
+                        panel_size,
+                    ),
+                    f"Pred t+{horizon:.1f}s",
+                )
+                future_tiles.extend([future_gt, future_pred])
+                mmcv.imwrite(
+                    cv2.cvtColor(future_gt, cv2.COLOR_RGB2BGR),
+                    str(parts_dir / f"{name}_gt_future_{step + 1}.png"),
+                )
+                mmcv.imwrite(
+                    cv2.cvtColor(future_pred, cv2.COLOR_RGB2BGR),
+                    str(parts_dir / f"{name}_pred_future_{step + 1}.png"),
+                )
+            rows.append(hstack_images(future_tiles))
 
         # match widths
-        target_w = max(cams_row.shape[1], bottom.shape[1])
-        if cams_row.shape[1] < target_w:
-            pad = np.full(
-                (cams_row.shape[0], target_w - cams_row.shape[1], 3), 255, dtype=np.uint8
-            )
-            cams_row = np.hstack([cams_row, pad])
-        if bottom.shape[1] < target_w:
-            pad = np.full(
-                (bottom.shape[0], target_w - bottom.shape[1], 3), 255, dtype=np.uint8
-            )
-            bottom = np.hstack([bottom, pad])
+        target_w = max(row.shape[1] for row in rows)
+        for index, row in enumerate(rows):
+            if row.shape[1] < target_w:
+                pad = np.full(
+                    (row.shape[0], target_w - row.shape[1], 3),
+                    255,
+                    dtype=np.uint8,
+                )
+                rows[index] = np.hstack([row, pad])
 
-        panel = vstack_images([cams_row, bottom])
+        panel = vstack_images(rows)
         panel_path = str(panel_dir / f"{name}_panel.png")
         mmcv.imwrite(cv2.cvtColor(panel, cv2.COLOR_RGB2BGR), panel_path)
 

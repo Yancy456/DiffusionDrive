@@ -1,0 +1,38 @@
+model_config: configs/nuscenes/seg/wm/diffusion.yaml
+run_dir: runs/bev_agents_wm_diffusion_100k_b32
+run_subdir: null
+cuda_visible_devices: "2,3,4,5"
+eval_cuda_visible_devices: null
+max_train_samples: 100000
+
+mmcv_overrides:
+  optimizer:
+    lr: 1.0e-4
+  data:
+    samples_per_gpu: 8
+    workers_per_gpu: 16
+    val_workers_per_gpu: 0
+    val:
+      load_interval: 10
+    test:
+      load_interval: 10
+  max_epochs: 10
+  runner:
+    max_epochs: 10
+  lr_config:
+    policy: CosineAnnealing
+    min_lr_ratio: 1.0e-6
+    by_epoch: true
+    warmup: linear
+    warmup_iters: 1
+    warmup_by_epoch: true
+    warmup_ratio: 0.01
+  momentum_config: null
+
+validate_during_train: true
+eval_run_dir: runs/bev_agents_wm_diffusion_100k_b32
+eval_workers_per_gpu: 1
+eval_split: val
+eval_out_dir: viz
+eval_max_samples: 3000
+eval_map_score: 0.5

@@ -7,6 +7,7 @@ import numpy as np
 from nuscenes.map_expansion.map_api import NuScenesMap
 from nuscenes.map_expansion.map_api import locations as LOCATIONS
 from PIL import Image
+from pyquaternion import Quaternion
 
 
 from mmdet3d.core.points import BasePoints, get_points_type
@@ -414,6 +415,152 @@ class LoadBEVSegmentation:
         self._rasterize_agents(data, labels)
 
         data["gt_masks_bev"] = labels
+        return data
+
+
+@PIPELINES.register_module()
+class LoadFutureBEVSegmentation(LoadBEVSegmentation):
+    """Rasterize future keyframes in each future ego-LiDAR coordinate system."""
+
+    @staticmethod
+    def _transform(rotation, translation):
+        transform = np.eye(4, dtype=np.float32)
+        transform[:3, :3] = Quaternion(rotation).rotation_matrix
+        transform[:3, 3] = translation
+        return transform
+
+    def _future_lidar2global(self, info):
+        lidar2ego = self._transform(
+            info["lidar2ego_rotation"], info["lidar2ego_translation"]
+        )
+        ego2global = self._transform(
+            info["ego2global_rotation"], info["ego2global_translation"]
+        )
+        return ego2global @ lidar2ego
+
+    def _rasterize_future_agents(self, info, lidar_aug, labels):
+        valid = info["valid_flag"] if "valid_flag" in info else np.ones(
+            len(info["gt_names"]), dtype=bool
+        )
+        for box, class_name, is_valid in zip(
+            info["gt_boxes"], info["gt_names"], valid
+        ):
+            if not is_valid:
+                continue
+            if class_name in self.vehicle_classes:
+                channel = self.class_to_index["vehicle"]
+            elif class_name in self.pedestrian_classes:
+                channel = self.class_to_index["pedestrian"]
+            else:
+                continue
+            center = box[:2]
+            half_length, half_width = box[3] * 0.5, box[4] * 0.5
+            corners = np.array(
+                [
+                    [half_length, half_width],
+                    [half_length, -half_width],
+                    [-half_length, -half_width],
+                    [-half_length, half_width],
+                ],
+                dtype=np.float32,
+            )
+            yaw = box[6]
+            rotation = np.array(
+                [[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]],
+                dtype=np.float32,
+            )
+            corners = corners @ rotation.T + center
+            corners_h = np.concatenate(
+                [corners, np.zeros((4, 1), dtype=np.float32), np.ones((4, 1), dtype=np.float32)],
+                axis=1,
+            )
+            corners = (lidar_aug @ corners_h.T).T[:, :2]
+            self._fill_polygon(labels[channel], corners)
+
+        ego_channel = self.class_to_index["ego"]
+        half_length = self.ego_length * 0.5
+        half_width = self.ego_width * 0.5
+        ego_corners = np.array(
+            [
+                [half_length, half_width, 0.0, 1.0],
+                [half_length, -half_width, 0.0, 1.0],
+                [-half_length, -half_width, 0.0, 1.0],
+                [-half_length, half_width, 0.0, 1.0],
+            ],
+            dtype=np.float32,
+        )
+        ego_corners = (lidar_aug @ ego_corners.T).T[:, :2]
+        self._fill_polygon(labels[ego_channel], ego_corners)
+
+    def _rasterize_future(self, info, lidar_aug):
+        future_lidar2global = self._future_lidar2global(info)
+        augmented_lidar2global = future_lidar2global @ np.linalg.inv(lidar_aug)
+        map_pose = augmented_lidar2global[:2, 3]
+        patch_box = (map_pose[0], map_pose[1], self.patch_size[0], self.patch_size[1])
+        forward = augmented_lidar2global[:3, :3] @ np.array([1, 0, 0])
+        patch_angle = np.arctan2(forward[1], forward[0]) / np.pi * 180
+
+        map_class_names = [name for name in self.classes if self._is_map_class(name)]
+        mappings = {
+            name: self._map_layer_names(name) for name in map_class_names
+        }
+        layer_names = list(
+            dict.fromkeys(
+                layer_name
+                for mapped_names in mappings.values()
+                for layer_name in mapped_names
+            )
+        )
+        masks = self.maps[info["location"]].get_map_mask(
+            patch_box=patch_box,
+            patch_angle=patch_angle,
+            layer_names=layer_names,
+            canvas_size=self.canvas_size,
+        )
+        masks = masks.transpose(0, 2, 1).astype(bool)
+        labels = np.zeros((len(self.classes), *self.canvas_size), dtype=np.float32)
+        for channel, name in enumerate(self.classes):
+            if self._is_map_class(name):
+                for layer_name in mappings[name]:
+                    labels[channel, masks[layer_names.index(layer_name)]] = 1
+        self._rasterize_future_agents(info, lidar_aug, labels)
+        return labels
+
+    def __call__(self, data):
+        future_infos = data["future_infos"]
+        lidar_aug = data["lidar_aug_matrix"]
+        current_lidar2global = data["ego2global"] @ data["lidar2ego"]
+        current_global2lidar = np.linalg.inv(current_lidar2global)
+
+        masks, valid_steps, ego_futures = [], [], []
+        empty = np.zeros((len(self.classes), *self.canvas_size), dtype=np.float32)
+        for info in future_infos:
+            if info is None:
+                masks.append(empty.copy())
+                valid_steps.append(0.0)
+                ego_futures.append(np.zeros(3, dtype=np.float32))
+                continue
+
+            future_lidar2global = self._future_lidar2global(info)
+            relative = current_global2lidar @ future_lidar2global
+            augmented_relative = lidar_aug @ relative
+            forward = augmented_relative[:3, :3] @ np.array([1, 0, 0])
+            ego_futures.append(
+                np.array(
+                    [
+                        augmented_relative[0, 3],
+                        augmented_relative[1, 3],
+                        np.arctan2(forward[1], forward[0]),
+                    ],
+                    dtype=np.float32,
+                )
+            )
+            masks.append(self._rasterize_future(info, lidar_aug))
+            valid_steps.append(1.0)
+
+        data["gt_masks_bev_future"] = np.stack(masks)
+        data["future_valid"] = np.asarray(valid_steps, dtype=np.float32)
+        data["gt_ego_futures"] = np.stack(ego_futures)
         return data
 
 

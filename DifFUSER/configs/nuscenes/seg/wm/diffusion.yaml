@@ -1,0 +1,22 @@
+model:
+  future_pred:
+    mode: diffusion_wm
+    num_future: 3
+    latent_size: 100
+    sampling_timesteps: 4
+    dit_num_layers: 4
+    dit_dim: 384
+    dit_ffn_dim: 1536
+    dit_num_heads: 8
+    dit_patch_size: 2
+    loss_weight: 1.0
+    diffusion_loss_weight: 0.1
+
+data:
+  train:
+    dataset:
+      future_frames: 3
+  val:
+    future_frames: 3
+  test:
+    future_frames: 3
