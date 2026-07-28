@@ -216,7 +216,7 @@ class BevWanDiT(nn.Module):
         p = patch_size
 
         self.patch_embedding = nn.Conv2d(
-            in_planes, dim, kernel_size=p, stride=p)
+            in_planes * 2, dim, kernel_size=p, stride=p)
         self.cond_embedding = nn.Conv2d(
             in_planes, dim, kernel_size=p, stride=p)
 
@@ -289,7 +289,7 @@ class BevWanDiT(nn.Module):
         device = x_t.device
         freqs = self.freqs.to(device)
 
-        x = self.patch_embedding(x_t)
+        x = self.patch_embedding(torch.cat([x_t, condition], dim=1))
         h_p, w_p = x.shape[2], x.shape[3]
         grid_sizes = torch.tensor(
             [[1, h_p, w_p]] * b, dtype=torch.long, device=device)
@@ -308,4 +308,4 @@ class BevWanDiT(nn.Module):
 
         x = self.head(x, e)
         x = self.unpatchify(x, h_p, w_p)
-        return x.float()
+        return x.float() + condition.float()

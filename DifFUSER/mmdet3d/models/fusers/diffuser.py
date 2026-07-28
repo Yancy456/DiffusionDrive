@@ -206,12 +206,12 @@ class Diffuser(nn.Module):  # input size: batch, C, width, length [1,64,400,600]
 
         if self.objective == 'pred_x0':
             x_pred = model_out
-            pred_noise = self.predict_noise_from_start(x_start,
+            pred_noise = self.predict_noise_from_start(x_t,
                                                        ts,
                                                        x_pred)
         elif self.objective == 'pred_noise':
             pred_noise = model_out
-            x_pred = self.predict_start_from_noise(x_start,
+            x_pred = self.predict_start_from_noise(x_t,
                                                    ts,
                                                    pred_noise)
         else:
@@ -676,11 +676,15 @@ if __name__ == '__main__':
     model = Diffuser(
         in_channels=[256, 80],
         out_channels=336,
-        dit_num_layers=2,
-        dit_dim=384,
-        dit_patch_size=4,
+        dit_num_layers=8,
+        dit_dim=512,
+        dit_ffn_dim=2048,
+        dit_patch_size=2,
+        ddim_sampling_eta=0.0,
         sampling_timesteps=4,
     )
+    n_params = sum(p.numel() for p in model.parameters())
+    print('dit params: %.2fM' % (n_params / 1e6))
     model.training = True
     cam = torch.randn(batch_size, 256, input_height, input_width, device=device)
     lidar = torch.randn(batch_size, 80, input_height, input_width, device=device)

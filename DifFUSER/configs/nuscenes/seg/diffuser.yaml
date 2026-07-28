@@ -77,11 +77,11 @@ model:
     in_channels: [80, 256]
     out_channels: 336
 
-    dit_num_layers: 2
-    dit_dim: 384
-    dit_ffn_dim: 1536
+    dit_num_layers: 8
+    dit_dim: 512
+    dit_ffn_dim: 2048
     dit_num_heads: 8
-    dit_patch_size: 4
+    dit_patch_size: 2
     dit_freq_dim: 256
     dit_qk_norm: true
     dit_cross_attn_norm: true
@@ -89,7 +89,7 @@ model:
     # SAMPLER CONFIG
     sampler: ddim # 'ddim' 'dpmsolver' 'dpmsolver++' 'sde-dpmsolver 'sde-dpmsolver++' 'deis'
     sampling_timesteps: 4
-    ddim_sampling_eta: 1.0
+    ddim_sampling_eta: 0.0
     # FOR DPM SOLVER
     solver_type: midpoint # for dpm solver
     lower_order_final: True

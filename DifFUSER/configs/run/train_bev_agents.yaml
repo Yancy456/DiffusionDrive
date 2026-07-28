@@ -6,12 +6,12 @@ run_dir: runs/bev_agents_30k_b16
 run_subdir: null
 
 # GPU：手动指定物理卡号，卡数由逗号分隔数量自动推断
-cuda_visible_devices: "0,1,2,3"
+cuda_visible_devices: "2,3,4,5"
 # eval 单卡；不填则使用 cuda_visible_devices 的第一张
 eval_cuda_visible_devices: null
 
 # train hooks（勿在 mmcv_overrides 里写 data.train，会与 MaxSamples 包装冲突）
-max_train_samples: 40000
+max_train_samples: 100000
 
 mmcv_overrides:
   # load_from: pretrained/xxx.pth
@@ -19,7 +19,7 @@ mmcv_overrides:
   optimizer:
     lr: 1.0e-4
   data:
-    samples_per_gpu: 4
+    samples_per_gpu: 8
     workers_per_gpu: 16
     val_workers_per_gpu: 0
     val:
