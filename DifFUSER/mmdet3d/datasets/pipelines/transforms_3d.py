@@ -263,11 +263,9 @@ class RandomFlip3D:
             if "gt_ego_futures" in data:
                 data["gt_ego_futures"][:, 1] *= -1
                 data["gt_ego_futures"][:, 2] *= -1
-            if "gt_masks_bev_future" in data:
-                data["gt_masks_bev_future"] = data["gt_masks_bev_future"][:, :, :, ::-1].copy()
-            if "gt_ego_futures" in data:
-                data["gt_ego_futures"][:, 1] *= -1
-                data["gt_ego_futures"][:, 2] *= -1
+            if "gt_ego_trajectory" in data:
+                data["gt_ego_trajectory"][:, 1] *= -1
+                data["gt_ego_trajectory"][:, 2] *= -1
 
         if flip_vertical:
             rotation = np.array([[-1, 0, 0], [0, 1, 0], [0, 0, 1]]) @ rotation
@@ -282,11 +280,9 @@ class RandomFlip3D:
             if "gt_ego_futures" in data:
                 data["gt_ego_futures"][:, 0] *= -1
                 data["gt_ego_futures"][:, 2] = np.pi - data["gt_ego_futures"][:, 2]
-            if "gt_masks_bev_future" in data:
-                data["gt_masks_bev_future"] = data["gt_masks_bev_future"][:, :, ::-1, :].copy()
-            if "gt_ego_futures" in data:
-                data["gt_ego_futures"][:, 0] *= -1
-                data["gt_ego_futures"][:, 2] = np.pi - data["gt_ego_futures"][:, 2]
+            if "gt_ego_trajectory" in data:
+                data["gt_ego_trajectory"][:, 0] *= -1
+                data["gt_ego_trajectory"][:, 2] = np.pi - data["gt_ego_trajectory"][:, 2]
 
         data["lidar_aug_matrix"][:3, :] = rotation @ data["lidar_aug_matrix"][:3, :]
         return data

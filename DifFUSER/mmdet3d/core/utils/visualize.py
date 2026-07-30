@@ -51,6 +51,7 @@ MAP_PALETTE = {
     "vehicle": (255, 158, 0), # Orange
     "pedestrian": (255, 0, 0), # Red
     "ego": (0, 128, 255), # Blue
+    "ego_traj": (0, 255, 180), # Bright cyan-green
 }
 
 
@@ -241,9 +242,14 @@ def visualize_map(
     canvas = np.zeros((*masks.shape[-2:], 3), dtype=np.uint8)
     canvas[:] = background
 
-    for k, name in enumerate(classes):
+    draw_order = [name for name in classes if name != "ego_traj"]
+    if "ego_traj" in classes:
+        draw_order.append("ego_traj")
+    name_to_index = {name: index for index, name in enumerate(classes)}
+    for name in draw_order:
+        index = name_to_index[name]
         if name in MAP_PALETTE:
-            canvas[masks[k], :] = MAP_PALETTE[name]
+            canvas[masks[index], :] = MAP_PALETTE[name]
     canvas = cv2.cvtColor(canvas, cv2.COLOR_RGB2BGR)
 
     mmcv.mkdir_or_exist(os.path.dirname(fpath))

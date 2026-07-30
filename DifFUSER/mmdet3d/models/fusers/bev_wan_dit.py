@@ -7,7 +7,7 @@ import torch.cuda.amp as amp
 import torch.nn as nn
 import torch.nn.functional as F
 
-__all__ = ['BevWanDiT']
+__all__ = ['BevWanDiT', 'BevWanVideoDiT']
 
 
 def _gelu_module():
@@ -308,4 +308,156 @@ class BevWanDiT(nn.Module):
 
         x = self.head(x, e)
         x = self.unpatchify(x, h_p, w_p)
+        return x.float() + condition.float()
+
+
+class BevWanVideoHead(nn.Module):
+
+    def __init__(self, dim, out_dim, patch_size, eps=1e-6):
+        super().__init__()
+        if isinstance(patch_size, int):
+            patch_size = (1, patch_size, patch_size)
+        self.patch_size = tuple(patch_size)
+        self.out_dim = out_dim
+        linear_out = int(math.prod(self.patch_size)) * out_dim
+        self.norm = WanLayerNorm(dim, eps)
+        self.head = nn.Linear(dim, linear_out)
+        self.modulation = nn.Parameter(torch.randn(1, 2, dim) / dim**0.5)
+
+    def forward(self, x, e):
+        assert e.dtype == torch.float32
+        with amp.autocast(dtype=torch.float32):
+            e = (self.modulation + e.unsqueeze(1)).chunk(2, dim=1)
+            x = self.head(self.norm(x) * (1 + e[1]) + e[0])
+        return x
+
+
+class BevWanVideoDiT(nn.Module):
+    """Wan-style 3D DiT denoiser for BEV sketch videos [B,C,F,H,W]."""
+
+    def __init__(
+        self,
+        in_planes,
+        dim=384,
+        ffn_dim=1536,
+        freq_dim=256,
+        num_heads=8,
+        num_layers=4,
+        patch_size=(1, 2, 2),
+        qk_norm=True,
+        cross_attn_norm=True,
+        eps=1e-6,
+    ):
+        super().__init__()
+        if isinstance(patch_size, int):
+            patch_size = (1, patch_size, patch_size)
+        self.in_planes = in_planes
+        self.dim = dim
+        self.freq_dim = freq_dim
+        self.patch_size = tuple(patch_size)
+        self.out_dim = in_planes
+        pt, ph, pw = self.patch_size
+
+        self.patch_embedding = nn.Conv3d(
+            in_planes * 2, dim, kernel_size=self.patch_size, stride=self.patch_size
+        )
+        self.cond_embedding = nn.Conv3d(
+            in_planes, dim, kernel_size=self.patch_size, stride=self.patch_size
+        )
+
+        self.time_embedding = nn.Sequential(
+            nn.Linear(freq_dim, dim), nn.SiLU(), nn.Linear(dim, dim)
+        )
+        self.time_projection = nn.Sequential(nn.SiLU(), nn.Linear(dim, dim * 6))
+
+        self.blocks = nn.ModuleList(
+            [
+                BevWanAttentionBlock(
+                    dim, ffn_dim, num_heads, qk_norm, cross_attn_norm, eps
+                )
+                for _ in range(num_layers)
+            ]
+        )
+        self.head = BevWanVideoHead(dim, in_planes, self.patch_size, eps)
+
+        assert (dim % num_heads) == 0 and (dim // num_heads) % 2 == 0
+        d = dim // num_heads
+        freqs = torch.cat(
+            [
+                rope_params(1024, d - 4 * (d // 6)),
+                rope_params(1024, 2 * (d // 6)),
+                rope_params(1024, 2 * (d // 6)),
+            ],
+            dim=1,
+        )
+        self.register_buffer("freqs", torch.view_as_real(freqs).float())
+        self.init_weights()
+
+    def init_weights(self):
+        for m in self.modules():
+            if isinstance(m, nn.Linear):
+                nn.init.xavier_uniform_(m.weight)
+                if m.bias is not None:
+                    nn.init.zeros_(m.bias)
+        nn.init.xavier_uniform_(self.patch_embedding.weight.flatten(1))
+        nn.init.xavier_uniform_(self.cond_embedding.weight.flatten(1))
+        for m in self.time_embedding.modules():
+            if isinstance(m, nn.Linear):
+                nn.init.normal_(m.weight, std=0.02)
+        nn.init.zeros_(self.head.head.weight)
+        if self.head.head.bias is not None:
+            nn.init.zeros_(self.head.head.bias)
+
+    def unpatchify(self, x, f_p, h_p, w_p):
+        pt, ph, pw = self.patch_size
+        c = self.out_dim
+        b, l, _ = x.shape
+        assert l == f_p * h_p * w_p
+        x = x.view(b, f_p, h_p, w_p, pt, ph, pw, c)
+        x = torch.einsum("bfhwpqrc->bcfphqwr", x)
+        x = x.reshape(b, c, f_p * pt, h_p * ph, w_p * pw)
+        return x
+
+    def forward(self, x_t, t, condition, context_tokens=None):
+        """
+        Args:
+            x_t: [B, C, F, H, W]
+            t: [B] or [1]
+            condition: [B, C, F, H, W]
+            context_tokens: optional [B, L, dim] extra cross-attn context
+        """
+        b, _, f, h, w = x_t.shape
+        pt, ph, pw = self.patch_size
+        assert f % pt == 0 and h % ph == 0 and w % pw == 0
+
+        if t.numel() == 1 and b > 1:
+            t = t.expand(b)
+        t = t.reshape(b)
+
+        device = x_t.device
+        freqs = self.freqs.to(device)
+
+        x = self.patch_embedding(torch.cat([x_t, condition], dim=1))
+        f_p, h_p, w_p = x.shape[2], x.shape[3], x.shape[4]
+        grid_sizes = torch.tensor(
+            [[f_p, h_p, w_p]] * b, dtype=torch.long, device=device
+        )
+        x = x.flatten(2).transpose(1, 2)
+
+        context = self.cond_embedding(condition)
+        context = context.flatten(2).transpose(1, 2)
+        if context_tokens is not None:
+            context = torch.cat([context_tokens, context], dim=1)
+
+        with amp.autocast(dtype=torch.float32):
+            e = self.time_embedding(
+                sinusoidal_embedding_1d(self.freq_dim, t).float()
+            )
+            e0 = self.time_projection(e).unflatten(1, (6, self.dim))
+
+        for block in self.blocks:
+            x = block(x, e0, grid_sizes, freqs, context)
+
+        x = self.head(x, e)
+        x = self.unpatchify(x, f_p, h_p, w_p)
         return x.float() + condition.float()

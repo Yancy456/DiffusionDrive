@@ -1,22 +1,41 @@
+map_classes:
+  - drivable_area
+  - ped_crossing
+  - divider
+  - vehicle
+  - pedestrian
+  - ego
+  - ego_traj
+
 model:
+  fuser: null
   future_pred:
     mode: diffusion_wm
     num_future: 3
+    future_times: [1.0, 2.0, 3.0]
     latent_size: 100
     sampling_timesteps: 4
-    dit_num_layers: 4
-    dit_dim: 384
-    dit_ffn_dim: 1536
+    dit_num_layers: 8
+    dit_dim: 512
+    dit_ffn_dim: 2048
     dit_num_heads: 8
-    dit_patch_size: 2
+    dit_patch_size: [1, 2, 2]
     loss_weight: 1.0
     diffusion_loss_weight: 0.1
+  heads:
+    map:
+      classes: ${map_classes}
+      in_channels: 512
+      loss: focal
 
 data:
   train:
     dataset:
       future_frames: 3
+      future_sample_stride: 2
   val:
     future_frames: 3
+    future_sample_stride: 2
   test:
     future_frames: 3
+    future_sample_stride: 2

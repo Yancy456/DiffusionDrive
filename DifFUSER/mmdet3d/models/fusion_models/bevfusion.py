@@ -59,70 +59,97 @@ class BEVFusion(Base3DFusionModel):
             )
             self.voxelize_reduce = encoders["lidar"].get("voxelize_reduce", True)
 
-        if fuser is not None:
-            self.fuser = build_fuser(fuser)
-            self.fuser_bn_act = nn.Sequential(
-                nn.BatchNorm2d(self.fuser.out_channels),
-                nn.ReLU(),
-            )
-        else:
-            self.fuser = None
-
-        self.decoder = nn.ModuleDict(
-            {
-                "backbone": build_backbone(decoder["backbone"]),
-                "neck": build_neck(decoder["neck"]),
-            }
-        )
-        self.heads = nn.ModuleDict()
-        for name in heads:
-            if heads[name] is not None:
-                self.heads[name] = build_head(heads[name])
-
         self.future_pred = future_pred
         self.future_world_model = None
-        if future_pred is not None:
-            mode = future_pred["mode"]
-            if mode == "latent_wm":
-                self.future_world_model = LatentWorldModel(
-                    channels=self.fuser.out_channels,
-                    hidden_channels=future_pred["hidden_channels"],
-                    num_blocks=future_pred["num_blocks"],
-                    num_future=future_pred["num_future"],
+        self.use_video_wm = (
+            future_pred is not None and future_pred["mode"] == "diffusion_wm"
+        )
+
+        if self.use_video_wm:
+            # Video WM absorbs fusion; do not build Diffuser / decoder / heads.
+            self.fuser = None
+            self.fuser_bn_act = None
+            self.decoder = None
+            self.heads = nn.ModuleDict()
+            map_cfg = heads["map"]
+            self.map_classes = list(map_cfg["classes"])
+            self.map_loss = map_cfg["loss"] if "loss" in map_cfg else "focal"
+            patch_size = future_pred["dit_patch_size"]
+            if fuser is not None and "in_channels" in fuser:
+                camera_channels = fuser["in_channels"][0]
+                lidar_channels = fuser["in_channels"][1]
+            else:
+                camera_channels = encoders["camera"]["vtransform"]["out_channels"]
+                # SparseEncoder collapses Z into channels: C * D, D=2 -> 256.
+                lidar_channels = (
+                    encoders["lidar"]["backbone"]["output_channels"] * 2
                 )
-            elif mode == "diffusion_wm":
-                self.future_world_model = FutureSketchDiffuser(
-                    feature_channels=self.fuser.out_channels,
-                    num_classes=len(heads["map"]["classes"]),
-                    num_future=future_pred["num_future"],
-                    latent_size=future_pred["latent_size"],
-                    sampling_timesteps=future_pred["sampling_timesteps"],
-                    dit_num_layers=future_pred["dit_num_layers"],
-                    dit_dim=future_pred["dit_dim"],
-                    dit_ffn_dim=future_pred["dit_ffn_dim"],
-                    dit_num_heads=future_pred["dit_num_heads"],
-                    dit_patch_size=future_pred["dit_patch_size"],
+            self.future_world_model = FutureSketchDiffuser(
+                camera_channels=camera_channels,
+                lidar_channels=lidar_channels,
+                num_classes=len(self.map_classes),
+                num_future=future_pred["num_future"],
+                latent_size=future_pred["latent_size"],
+                sampling_timesteps=future_pred["sampling_timesteps"],
+                dit_num_layers=future_pred["dit_num_layers"],
+                dit_dim=future_pred["dit_dim"],
+                dit_ffn_dim=future_pred["dit_ffn_dim"],
+                dit_num_heads=future_pred["dit_num_heads"],
+                dit_patch_size=patch_size,
+                classes=self.map_classes,
+                loss=self.map_loss,
+            )
+            self.loss_scale = {"map": 1.0, "object": 0.1}
+        else:
+            if fuser is not None:
+                self.fuser = build_fuser(fuser)
+                self.fuser_bn_act = nn.Sequential(
+                    nn.BatchNorm2d(self.fuser.out_channels),
+                    nn.ReLU(),
                 )
             else:
-                raise ValueError(f"unsupported future prediction mode: {mode}")
+                self.fuser = None
+                self.fuser_bn_act = None
 
-        if "loss_scale" in kwargs:
-            self.loss_scale = kwargs["loss_scale"]
-        else:
-            self.loss_scale = dict()
+            self.decoder = nn.ModuleDict(
+                {
+                    "backbone": build_backbone(decoder["backbone"]),
+                    "neck": build_neck(decoder["neck"]),
+                }
+            )
+            self.heads = nn.ModuleDict()
             for name in heads:
                 if heads[name] is not None:
-                    self.loss_scale[name] = 1.0
-        self.loss_scale['noise_loss'] = 0.1
-        self.loss_scale['object'] = 0.1
+                    self.heads[name] = build_head(heads[name])
+
+            if future_pred is not None:
+                mode = future_pred["mode"]
+                if mode == "latent_wm":
+                    self.future_world_model = LatentWorldModel(
+                        channels=self.fuser.out_channels,
+                        hidden_channels=future_pred["hidden_channels"],
+                        num_blocks=future_pred["num_blocks"],
+                        num_future=future_pred["num_future"],
+                    )
+                else:
+                    raise ValueError(f"unsupported future prediction mode: {mode}")
+
+            if "loss_scale" in kwargs:
+                self.loss_scale = kwargs["loss_scale"]
+            else:
+                self.loss_scale = dict()
+                for name in heads:
+                    if heads[name] is not None:
+                        self.loss_scale[name] = 1.0
+            self.loss_scale["noise_loss"] = 0.1
+            self.loss_scale["object"] = 0.1
 
         self.times = {
-            'extract_camera_features': [],
-            'extract_lidar_features': [],
-            'fuser': [],
-            'decoder': [],
-            'head': [],
-            # Add other modules if necessary
+            "extract_camera_features": [],
+            "extract_lidar_features": [],
+            "fuser": [],
+            "decoder": [],
+            "head": [],
         }
 
         self.init_weights()
@@ -238,6 +265,7 @@ class BEVFusion(Base3DFusionModel):
         gt_masks_bev_future=None,
         future_valid=None,
         gt_ego_futures=None,
+        gt_ego_trajectory=None,
         gt_bboxes_3d=None,
         gt_labels_3d=None,
         **kwargs,
@@ -261,6 +289,7 @@ class BEVFusion(Base3DFusionModel):
                 gt_masks_bev_future,
                 future_valid,
                 gt_ego_futures,
+                gt_ego_trajectory,
                 gt_bboxes_3d,
                 gt_labels_3d,
                 **kwargs,
@@ -285,6 +314,7 @@ class BEVFusion(Base3DFusionModel):
         gt_masks_bev_future=None,
         future_valid=None,
         gt_ego_futures=None,
+        gt_ego_trajectory=None,
         gt_bboxes_3d=None,
         gt_labels_3d=None,
         **kwargs,
@@ -319,13 +349,69 @@ class BEVFusion(Base3DFusionModel):
             # avoid OOM
             features = features[::-1]
         noise_loss = torch.tensor(0.0, device=features[0].device)
-        #tic = time.time()
         intermediate_feats = []
+        ego_trajectory = (
+            gt_ego_trajectory if gt_ego_trajectory is not None else gt_ego_futures
+        )
+
+        if self.use_video_wm:
+            assert len(features) == 2, features
+            # encoders order: camera then lidar (restored above for eval)
+            camera_feature, lidar_feature = features[0], features[1]
+            batch_size = camera_feature.shape[0]
+            video_logits, future_diffusion_loss = self.future_world_model(
+                camera_feature,
+                lidar_feature,
+                ego_trajectory,
+                gt_masks_bev,
+                gt_masks_bev_future,
+                future_valid,
+            )
+            current_logits = video_logits[:, 0]
+            future_logits = video_logits[:, 1:]
+            if self.training:
+                outputs = {}
+                map_losses = self.future_world_model.loss_from_logits(
+                    current_logits, gt_masks_bev
+                )
+                for name, val in map_losses.items():
+                    outputs[f"loss/map/{name}"] = val * self.loss_scale["map"]
+                valid = future_valid.reshape(-1) > 0
+                if valid.any():
+                    future_losses = self.future_world_model.loss_from_logits(
+                        future_logits.flatten(0, 1)[valid],
+                        gt_masks_bev_future.flatten(0, 1)[valid],
+                    )
+                    for name, value in future_losses.items():
+                        outputs[f"loss/future/{name}"] = (
+                            value * self.future_pred["loss_weight"]
+                        )
+                outputs["loss/future/diffusion"] = (
+                    future_diffusion_loss
+                    * self.future_pred["diffusion_loss_weight"]
+                )
+                return outputs
+
+            outputs = [{} for _ in range(batch_size)]
+            current_prob = torch.sigmoid(current_logits)
+            future_prob = torch.sigmoid(future_logits)
+            for k in range(batch_size):
+                outputs[k].update(
+                    {
+                        "masks_bev": current_prob[k].cpu(),
+                        "gt_masks_bev": gt_masks_bev[k].cpu(),
+                        "masks_bev_future": future_prob[k].cpu(),
+                        "gt_masks_bev_future": gt_masks_bev_future[k].cpu(),
+                        "future_valid": future_valid[k].cpu(),
+                        "masks_bev_intermediate": None,
+                    }
+                )
+            return outputs
+
         if self.fuser is not None:
             if "Diffuser" in self.fuser.__class__.__name__:
                 if COUNT_FLOPS:
                     print("FLops analysis: Diffuser")
-                    # print(flop_count_table(FlopCountAnalysis(self.fuser, features)))
                     x = self.fuser(features)
                     x = self.fuser_bn_act(x)
 
@@ -338,12 +424,7 @@ class BEVFusion(Base3DFusionModel):
             assert len(features) == 1, features
             x = features[0]
         fused_x = x
-        # self.times['fuser'].append(time.time() - tic)
-
-
         batch_size = x.shape[0]
-
-        #tic = time.time()
         if COUNT_FLOPS:
             print("FLOPS analysis: decoder backbone")
             # print(flop_count_table(FlopCountAnalysis(self.decoder["backbone"], x.clone())))
@@ -363,11 +444,8 @@ class BEVFusion(Base3DFusionModel):
                     )
                 future_logits = torch.stack(decoded_future, dim=1)
             else:
-                future_logits, future_diffusion_loss = self.future_world_model(
-                    fused_x,
-                    gt_ego_futures,
-                    gt_masks_bev_future,
-                    future_valid,
+                raise ValueError(
+                    f"unsupported future prediction mode: {self.future_pred['mode']}"
                 )
         # self.times['decoder'].append(time.time() - tic)
         if len(intermediate_feats) > 0:

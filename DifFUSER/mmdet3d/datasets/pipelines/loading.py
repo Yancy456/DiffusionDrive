@@ -294,7 +294,7 @@ class LoadBEVSegmentation:
         self.ego_length, self.ego_width = ego_size
 
         self.class_to_index = {name: index for index, name in enumerate(self.classes)}
-        self.agent_classes = {"vehicle", "pedestrian", "ego"}
+        self.agent_classes = {"vehicle", "pedestrian", "ego", "ego_traj"}
 
         _patch_nuscenes_map_shapely2()
         self.maps = {}
@@ -323,6 +323,15 @@ class LoadBEVSegmentation:
             return
         pixels = self._metric_to_pixel(points_xy)
         cv2.fillPoly(mask, [pixels], 1)
+
+    def _draw_polyline(
+        self, mask: np.ndarray, points_xy: np.ndarray, width_m: float = 1.5
+    ) -> None:
+        if points_xy.shape[0] < 2:
+            return
+        pixels = self._metric_to_pixel(points_xy.astype(np.float32))
+        thickness = max(1, int(round(width_m / self.xbound[2])))
+        cv2.polylines(mask, [pixels], isClosed=False, color=1, thickness=thickness)
 
     def _rasterize_agents(self, data: Dict[str, Any], labels: np.ndarray) -> None:
         vehicle_index = self.class_to_index["vehicle"]
@@ -526,6 +535,41 @@ class LoadFutureBEVSegmentation(LoadBEVSegmentation):
         self._rasterize_future_agents(info, lidar_aug, labels)
         return labels
 
+    @staticmethod
+    def _pose_from_xy_yaw(x, y, yaw):
+        pose = np.eye(4, dtype=np.float32)
+        c, s = np.cos(yaw), np.sin(yaw)
+        pose[0, 0] = c
+        pose[0, 1] = -s
+        pose[1, 0] = s
+        pose[1, 1] = c
+        pose[0, 3] = x
+        pose[1, 3] = y
+        return pose
+
+    def _transform_points_to_frame(self, points_xy, frame_pose):
+        """points_xy in current frame -> frame whose pose is frame_pose in current."""
+        if points_xy.shape[0] == 0:
+            return points_xy
+        inv = np.linalg.inv(frame_pose)
+        ones = np.ones((points_xy.shape[0], 1), dtype=np.float32)
+        homo = np.concatenate([points_xy, np.zeros_like(ones), ones], axis=1)
+        return (inv @ homo.T).T[:, :2]
+
+    def _rasterize_ego_traj_channel(self, labels, waypoints_xy, start_index=0):
+        if "ego_traj" not in self.class_to_index:
+            return
+        channel = self.class_to_index["ego_traj"]
+        remaining = waypoints_xy[start_index:]
+        if remaining.shape[0] == 0:
+            return
+        # Path starts at ego origin of this frame.
+        points = np.concatenate(
+            [np.zeros((1, 2), dtype=np.float32), remaining.astype(np.float32)],
+            axis=0,
+        )
+        self._draw_polyline(labels[channel], points, width_m=1.5)
+
     def __call__(self, data):
         future_infos = data["future_infos"]
         lidar_aug = data["lidar_aug_matrix"]
@@ -558,9 +602,38 @@ class LoadFutureBEVSegmentation(LoadBEVSegmentation):
             masks.append(self._rasterize_future(info, lidar_aug))
             valid_steps.append(1.0)
 
+        ego_futures = np.stack(ego_futures).astype(np.float32)
+        future_valid = np.asarray(valid_steps, dtype=np.float32)
         data["gt_masks_bev_future"] = np.stack(masks)
-        data["future_valid"] = np.asarray(valid_steps, dtype=np.float32)
-        data["gt_ego_futures"] = np.stack(ego_futures)
+        data["future_valid"] = future_valid
+        data["gt_ego_futures"] = ego_futures
+        data["gt_ego_trajectory"] = ego_futures.copy()
+        data["trajectory_valid"] = future_valid.copy()
+
+        if "ego_traj" in self.class_to_index:
+            waypoints_xy = ego_futures[:, :2]
+            if "gt_masks_bev" in data:
+                self._rasterize_ego_traj_channel(
+                    data["gt_masks_bev"], waypoints_xy, start_index=0
+                )
+            for step, labels in enumerate(data["gt_masks_bev_future"]):
+                if future_valid[step] <= 0:
+                    continue
+                frame_pose = self._pose_from_xy_yaw(
+                    ego_futures[step, 0],
+                    ego_futures[step, 1],
+                    ego_futures[step, 2],
+                )
+                remaining = self._transform_points_to_frame(
+                    waypoints_xy[step:], frame_pose
+                )
+                # First remaining point is the frame origin after transform.
+                if remaining.shape[0] <= 1:
+                    continue
+                channel = self.class_to_index["ego_traj"]
+                self._draw_polyline(
+                    labels[channel], remaining.astype(np.float32), width_m=1.5
+                )
         return data
 
 

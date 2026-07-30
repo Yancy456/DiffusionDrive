@@ -1,9 +1,9 @@
 model_config: configs/nuscenes/seg/wm/latent.yaml
 run_dir: runs/bev_agents_wm_latent_100k_b32
 run_subdir: null
-cuda_visible_devices: "2,3,4,5"
+cuda_visible_devices: "4,5"
 eval_cuda_visible_devices: null
-max_train_samples: 100000
+max_train_samples: 50000
 
 mmcv_overrides:
   optimizer:
@@ -29,7 +29,7 @@ mmcv_overrides:
     warmup_ratio: 0.01
   momentum_config: null
 
-validate_during_train: true
+validate_during_train: false
 eval_run_dir: runs/bev_agents_wm_latent_100k_b32
 eval_workers_per_gpu: 1
 eval_split: val

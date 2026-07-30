@@ -5,7 +5,39 @@ import argparse
 import copy
 import io
 import os
+import subprocess
 from pathlib import Path
+
+
+def _select_gpu_most_free_memory() -> None:
+    """若未设置 CUDA_VISIBLE_DEVICES，则选用显存空闲最多的 GPU。"""
+    if os.environ.get("CUDA_VISIBLE_DEVICES", "").strip() != "":
+        return
+    proc = subprocess.run(
+        [
+            "nvidia-smi",
+            "--query-gpu=index,memory.free",
+            "--format=csv,noheader,nounits",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    best_idx = None
+    best_free = -1
+    for line in proc.stdout.strip().splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        idx = int(parts[0])
+        free_mb = int(parts[1])
+        if free_mb > best_free:
+            best_free = free_mb
+            best_idx = idx
+    if best_idx is not None:
+        os.environ["CUDA_VISIBLE_DEVICES"] = str(best_idx)
+        print(f"[viz_compare] CUDA_VISIBLE_DEVICES={best_idx} (free {best_free} MiB)", flush=True)
+
+
+_select_gpu_most_free_memory()
 
 import cv2
 import matplotlib
@@ -97,9 +129,14 @@ def vstack_images(images, gap=6, gap_color=(255, 255, 255)):
 def render_map(masks, classes):
     canvas = np.zeros((*masks.shape[-2:], 3), dtype=np.uint8)
     canvas[:] = (240, 240, 240)
-    for k, name in enumerate(classes):
+    draw_order = [name for name in classes if name != "ego_traj"]
+    if "ego_traj" in classes:
+        draw_order.append("ego_traj")
+    name_to_index = {name: index for index, name in enumerate(classes)}
+    for name in draw_order:
+        index = name_to_index[name]
         if name in MAP_PALETTE:
-            canvas[masks[k], :] = MAP_PALETTE[name]
+            canvas[masks[index], :] = MAP_PALETTE[name]
     return np.ascontiguousarray(np.rot90(canvas, 1))
 
 

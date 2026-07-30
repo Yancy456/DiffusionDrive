@@ -139,10 +139,12 @@ class NuScenesDataset(Custom3DDataset):
         eval_version="detection_cvpr_2019",
         use_valid_flag=False,
         future_frames=0,
+        future_sample_stride=1,
     ) -> None:
         self.load_interval = load_interval
         self.use_valid_flag = use_valid_flag
         self.future_frames = future_frames
+        self.future_sample_stride = future_sample_stride
         if future_frames > 0:
             pipeline = self._with_future_pipeline(
                 pipeline, dataset_root, map_classes, object_classes
@@ -210,7 +212,13 @@ class NuScenesDataset(Custom3DDataset):
             transform for transform in pipeline if transform["type"] == "Collect3D"
         )
         collect["keys"].extend(
-            ["gt_masks_bev_future", "future_valid", "gt_ego_futures"]
+            [
+                "gt_masks_bev_future",
+                "future_valid",
+                "gt_ego_futures",
+                "gt_ego_trajectory",
+                "trajectory_valid",
+            ]
         )
         return pipeline
 
@@ -340,7 +348,10 @@ class NuScenesDataset(Custom3DDataset):
             future_infos = []
             next_token = info["token"]
             for _ in range(self.future_frames):
-                next_token = self.token_to_next[next_token] if next_token else ""
+                for _ in range(self.future_sample_stride):
+                    next_token = self.token_to_next[next_token] if next_token else ""
+                    if not next_token:
+                        break
                 if not next_token or next_token not in self.all_data_infos:
                     future_infos.append(None)
                     next_token = ""
